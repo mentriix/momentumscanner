@@ -11,7 +11,8 @@
  * Events: status | progress | result | error
  */
 
-import { fetchNasdaqStocks }                                       from '../../lib/nasdaqList';
+import { fetchNasdaqStocks } from '../../lib/nasdaqList';
+import { fetchNYSEStocks }   from '../../lib/nyseList';
 import { fetchAllQuotes, fetchHistoricalBatch, fetchBenchmark } from '../../lib/dataFetcher';
 import { runScanner }                                            from '../../lib/scanner';
 import { cache }                                from '../../lib/cache';
@@ -44,11 +45,12 @@ export default async function handler(req, res) {
       requireStage2    = 'false',
       minRS            = '0',
       maxDistFromHigh  = '',
+      exchange         = 'nasdaq',
       bust             = 'false',
     } = req.query;
 
-    const params = { minPrice, maxPrice, minADR, minDollarVolume, percentileCutoff, requireStage2, minRS, maxDistFromHigh };
-    const cacheKey = `v3_${minPrice}_${maxPrice}_${minADR}_${minDollarVolume}_${percentileCutoff}_${requireStage2}_${minRS}_${maxDistFromHigh}`;
+    const params = { minPrice, maxPrice, minADR, minDollarVolume, percentileCutoff, requireStage2, minRS, maxDistFromHigh, exchange };
+    const cacheKey = `v3_${exchange}_${minPrice}_${maxPrice}_${minADR}_${minDollarVolume}_${percentileCutoff}_${requireStage2}_${minRS}_${maxDistFromHigh}`;
 
     // ── Cache hit ───────────────────────────────────────────────────────────
     if (bust !== 'true') {
@@ -67,8 +69,9 @@ export default async function handler(req, res) {
     const minDVol  = Number(minDollarVolume);
 
     // ── 1. Stock list ───────────────────────────────────────────────────────
-    send('status', { message: 'Fetching Nasdaq stock list…' });
-    const stocks = await fetchNasdaqStocks();
+    const exchangeLabel = exchange === 'nyse' ? 'NYSE' : 'Nasdaq';
+    send('status', { message: `Fetching ${exchangeLabel} stock list…` });
+    const stocks = exchange === 'nyse' ? await fetchNYSEStocks() : await fetchNasdaqStocks();
     if (aborted) { res.end(); clearInterval(ping); return; }
 
     // ── 2. Batch quote pre-filter ───────────────────────────────────────────

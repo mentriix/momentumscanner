@@ -43,6 +43,7 @@ function useTheme() {
 export default function Home() {
   const { dark, toggle } = useTheme();
   const [tab, setTab]         = useState('1M');
+  const [exchange, setExchange] = useState('nasdaq');
   const [filters, setFilters] = useState(DEFAULT_FILTERS);
   const [loading, setLoading] = useState(false);
   const [error, setError]     = useState(null);
@@ -66,6 +67,7 @@ export default function Home() {
       requireStage2:    filters.requireStage2   ? 'true' : 'false',
       minRS:            filters.minRS           ?? '',
       maxDistFromHigh:  filters.maxDistFromHigh ?? '',
+      exchange,
       bust:             bust.toString(),
     });
 
@@ -92,7 +94,7 @@ export default function Home() {
       setLoading(false);
       es.close(); esRef.current = null;
     };
-  }, [filters]);
+  }, [filters, exchange]);
 
   const activeDef  = TABS.find(t => t.id === tab);
   const activeRows = data?.[activeDef?.key] ?? [];
@@ -118,8 +120,22 @@ export default function Home() {
                 stroke="var(--accent)" strokeWidth="1.8"
                 strokeLinecap="round" strokeLinejoin="round"/>
             </svg>
-            <span className="brand-name">Nasdaq Scanner</span>
+            <span className="brand-name">Momentum Scanner</span>
             <span className="brand-tag">MOMENTUM</span>
+
+            {/* Exchange selector */}
+            <div className="exch-wrap">
+              <button
+                className={`exch-btn ${exchange === 'nasdaq' ? 'active' : ''}`}
+                onClick={() => { setExchange('nasdaq'); setData(null); }}
+                disabled={loading}
+              >NASDAQ</button>
+              <button
+                className={`exch-btn ${exchange === 'nyse' ? 'active' : ''}`}
+                onClick={() => { setExchange('nyse'); setData(null); }}
+                disabled={loading}
+              >NYSE</button>
+            </div>
           </div>
 
           {/* Right side */}
@@ -254,6 +270,35 @@ export default function Home() {
           border-radius: 3px;
           padding: 1px 5px;
         }
+
+        .exch-wrap {
+          display: flex;
+          align-items: center;
+          background: var(--s2);
+          border: 1px solid var(--b1);
+          border-radius: var(--radius);
+          overflow: hidden;
+          margin-left: 4px;
+        }
+        .exch-btn {
+          height: 24px;
+          padding: 0 10px;
+          background: transparent;
+          border: none;
+          color: var(--fg-3);
+          font-size: 0.68rem;
+          font-weight: 700;
+          font-family: inherit;
+          letter-spacing: 0.06em;
+          cursor: pointer;
+          transition: background 0.15s, color 0.15s;
+        }
+        .exch-btn:hover:not(:disabled) { color: var(--fg); }
+        .exch-btn.active {
+          background: var(--accent);
+          color: #fff;
+        }
+        .exch-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 
         .hdr-right {
           display: flex;
