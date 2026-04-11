@@ -1,6 +1,7 @@
 import { useState, useMemo, memo } from 'react';
 
-const TV = (ticker) => `https://www.tradingview.com/chart/?symbol=NASDAQ:${ticker}`;
+const TV = (ticker, exchange = 'nasdaq') =>
+  `https://www.tradingview.com/chart/?symbol=${exchange === 'nyse' ? 'NYSE' : 'NASDAQ'}:${ticker}`;
 
 const COLS = [
   { key: 'idx',           label: '#',        align: 'right',  sortable: false, w: '36px'  },
@@ -31,7 +32,7 @@ const f = {
   pctile: v => `${v.toFixed(0)}`,
 };
 
-function exportCSV(rows, label) {
+function exportCSV(rows, label, exchange) {
   const hdr = ['#','Ticker','Company','Price','Chg%','$Volume','ADR%','RS','Stage2','vsHigh%','Growth%','Percentile','TradingView'];
   const body = rows.map((r, i) => [
     i+1, r.ticker,
@@ -42,7 +43,7 @@ function exportCSV(rows, label) {
     r.stage2 ? 'Y' : 'N',
     (r.distFrom52wHigh ?? 0).toFixed(1),
     ((r.growthValue-1)*100).toFixed(2),
-    r.growthPct.toFixed(0), TV(r.ticker),
+    r.growthPct.toFixed(0), TV(r.ticker, exchange),
   ].join(','));
   const blob = new Blob([[hdr.join(','), ...body].join('\n')], { type: 'text/csv' });
   const a = Object.assign(document.createElement('a'), {
@@ -53,7 +54,7 @@ function exportCSV(rows, label) {
 }
 
 // Memoised row — avoids re-rendering unchanged rows on sort
-const Row = memo(function Row({ row, idx }) {
+const Row = memo(function Row({ row, idx, exchange }) {
   const rs = row.rsRating ?? 0;
   const dist = row.distFrom52wHigh ?? 0;
 
@@ -62,7 +63,7 @@ const Row = memo(function Row({ row, idx }) {
       <td className="num muted">{idx + 1}</td>
 
       <td>
-        <a href={TV(row.ticker)} target="_blank" rel="noreferrer" className="ticker">
+        <a href={TV(row.ticker, exchange)} target="_blank" rel="noreferrer" className="ticker">
           {row.ticker}
         </a>
       </td>
@@ -101,7 +102,7 @@ const Row = memo(function Row({ row, idx }) {
       <td className="num muted2">{f.pctile(row.growthPct)}</td>
 
       <td className="center">
-        <a href={TV(row.ticker)} target="_blank" rel="noreferrer" className="tv-link" title="Chart">
+        <a href={TV(row.ticker, exchange)} target="_blank" rel="noreferrer" className="tv-link" title="Chart">
           ↗
         </a>
       </td>
@@ -109,7 +110,7 @@ const Row = memo(function Row({ row, idx }) {
   );
 });
 
-export default function StockTable({ rows = [], tabLabel = '' }) {
+export default function StockTable({ rows = [], tabLabel = '', exchange = 'nasdaq' }) {
   const [sortKey, setSortKey] = useState('growthValue');
   const [sortDir, setSortDir] = useState('desc');
 
@@ -136,7 +137,7 @@ export default function StockTable({ rows = [], tabLabel = '' }) {
       {/* toolbar */}
       <div className="toolbar">
         <span className="count">{rows.length} results</span>
-        <button className="csv" onClick={() => exportCSV(sorted, tabLabel)}>
+        <button className="csv" onClick={() => exportCSV(sorted, tabLabel, exchange)}>
           Export CSV
         </button>
       </div>
@@ -161,7 +162,7 @@ export default function StockTable({ rows = [], tabLabel = '' }) {
             </tr>
           </thead>
           <tbody>
-            {sorted.map((row, i) => <Row key={row.ticker} row={row} idx={i} />)}
+            {sorted.map((row, i) => <Row key={row.ticker} row={row} idx={i} exchange={exchange} />)}
           </tbody>
         </table>
       </div>

@@ -202,7 +202,7 @@ export default function Home() {
               </span>
             </div>
 
-            <StockTable rows={activeRows} tabLabel={activeDef?.longLabel} />
+            <StockTable rows={activeRows} tabLabel={activeDef?.longLabel} exchange={exchange} />
           </>
         )}
 
