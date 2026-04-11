@@ -100,9 +100,10 @@ export default function Home() {
   return (
     <>
       <Head>
-        <title>Nasdaq Scanner</title>
+        <title>Momentum Stock Scanner</title>
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <meta name="description" content="Nasdaq momentum scanner — TC2000 formulas" />
+        <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
       </Head>
 
       {/* ── Header ─────────────────────────────────────────────────── */}
