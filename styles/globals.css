@@ -1,0 +1,94 @@
+/* ─────────────────────────────────────────────────────────────────────────
+   Nasdaq Momentum Scanner — Dual Theme
+   ───────────────────────────────────────────────────────────────────────── */
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+/* ══ DARK MODE (default) ══════════════════════════════════════════════════ */
+:root {
+  --bg:   #0c0c10;
+  --s1:   #121218;
+  --s2:   #18181f;
+  --s3:   #1e1e28;
+
+  --b1:   #26262f;
+  --b2:   #32323e;
+
+  --fg:   #f0f0f5;
+  --fg-2: #9090aa;
+  --fg-3: #52526a;
+
+  --accent:        #4f8cf5;
+  --accent-dim:    rgba(79,140,245,0.14);
+  --accent-border: rgba(79,140,245,0.35);
+
+  --green:     #2dd36f;
+  --green-dim: rgba(45,211,111,0.13);
+  --red:       #f0524f;
+  --red-dim:   rgba(240,82,79,0.13);
+  --amber:     #ffa040;
+  --cyan:      #1ec8e8;
+
+  --hdr-bg: rgba(12,12,16,0.88);
+  --radius: 5px;
+  --hh:     52px;
+  --font-sans: 'Inter', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', monospace;
+}
+
+/* ══ LIGHT MODE ═══════════════════════════════════════════════════════════ */
+html.light {
+  --bg:   #f5f5f8;
+  --s1:   #ffffff;
+  --s2:   #fafafc;
+  --s3:   #f0f0f4;
+
+  --b1:   #e2e2ea;
+  --b2:   #d0d0dc;
+
+  --fg:   #111118;
+  --fg-2: #505068;
+  --fg-3: #9090a8;
+
+  --accent:        #2c6fe8;
+  --accent-dim:    rgba(44,111,232,0.1);
+  --accent-border: rgba(44,111,232,0.3);
+
+  --green:     #16a34a;
+  --green-dim: rgba(22,163,74,0.1);
+  --red:       #dc2626;
+  --red-dim:   rgba(220,38,38,0.1);
+  --amber:     #d97706;
+  --cyan:      #0891b2;
+
+  --hdr-bg: rgba(245,245,248,0.9);
+}
+
+/* ── Base ── */
+html { font-size: 14px; }
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  line-height: 1.5;
+  min-height: 100vh;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  transition: background 0.2s, color 0.2s;
+}
+
+/* ── Scrollbar ── */
+::-webkit-scrollbar       { width: 5px; height: 5px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--b2); border-radius: 99px; }
+::-webkit-scrollbar-thumb:hover { background: var(--fg-3); }
+
+/* ── Layout ── */
+.container {
+  max-width: 1380px;
+  margin: 0 auto;
+  padding: 0 24px;
+}
+
+::selection { background: var(--accent-dim); color: var(--fg); }
