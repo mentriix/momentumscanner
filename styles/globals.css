@@ -36,6 +36,19 @@
   --font-mono: 'JetBrains Mono', monospace;
 }
 
+/* ══ NYSE MODE (red accent) ═══════════════════════════════════════════════ */
+html.nyse {
+  --accent:        #e8504f;
+  --accent-dim:    rgba(232,80,79,0.14);
+  --accent-border: rgba(232,80,79,0.35);
+}
+
+html.nyse.light {
+  --accent:        #cc2222;
+  --accent-dim:    rgba(204,34,34,0.10);
+  --accent-border: rgba(204,34,34,0.30);
+}
+
 /* ══ LIGHT MODE ═══════════════════════════════════════════════════════════ */
 html.light {
   --bg:   #f5f5f8;

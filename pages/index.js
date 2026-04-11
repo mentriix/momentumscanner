@@ -44,6 +44,10 @@ export default function Home() {
   const { dark, toggle } = useTheme();
   const [tab, setTab]         = useState('1M');
   const [exchange, setExchange] = useState('nasdaq');
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('nyse', exchange === 'nyse');
+  }, [exchange]);
   const [filters, setFilters] = useState(DEFAULT_FILTERS);
   const [loading, setLoading] = useState(false);
   const [error, setError]     = useState(null);
