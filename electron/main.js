@@ -158,6 +158,14 @@ function windowIcon() {
 /** Title-bar height, matched to the app header so the window buttons line up. */
 const TITLEBAR_H = 50;
 
+/**
+ * The window-controls overlay is composited on top of the page, so an overlay
+ * as tall as the header hides the header's 1px bottom border behind the caption
+ * buttons — the separator visibly stops ~140px short of the right edge. One
+ * pixel shorter and the line runs the full width again.
+ */
+const OVERLAY_H = TITLEBAR_H - 1;
+
 /** Overlay colours per theme. Kept in sync with --bg / --fg-2 in globals.css. */
 const OVERLAY = {
   dark: { color: '#0b0c10', symbolColor: '#9aa3bd' },
@@ -188,7 +196,7 @@ async function createWindow() {
     titleBarStyle: isMac ? 'hiddenInset' : 'hidden',
     ...(isMac
       ? { trafficLightPosition: { x: 16, y: (TITLEBAR_H - 16) / 2 } }
-      : { titleBarOverlay: { ...OVERLAY.dark, height: TITLEBAR_H } }),
+      : { titleBarOverlay: { ...OVERLAY.dark, height: OVERLAY_H } }),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -342,7 +350,7 @@ ipcMain.handle('app:theme', (_evt, theme) => {
   const o = OVERLAY[theme === 'light' ? 'light' : 'dark'];
   if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.setTitleBarOverlay === 'function') {
     try {
-      mainWindow.setTitleBarOverlay({ ...o, height: TITLEBAR_H });
+      mainWindow.setTitleBarOverlay({ ...o, height: OVERLAY_H });
     } catch {
       /* platform without an overlay (macOS) — nothing to repaint */
     }

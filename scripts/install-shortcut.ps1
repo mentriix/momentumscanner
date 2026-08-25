@@ -14,6 +14,11 @@
   no need to kill explorer.exe or delete the cache database. Stale hashed icons
   from previous runs are cleaned up.
 
+  That .ico is kept in %LOCALAPPDATA%\<Name>\icons rather than beside the
+  executable, because electron-builder wipes release\*-unpacked on every
+  package — which would delete the file the shortcut references and leave the
+  Desktop showing a generic blank-document icon.
+
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File scripts\install-shortcut.ps1
 #>
@@ -48,8 +53,12 @@ if (-not (Test-Path $exe)) { Write-Error "Executable not found: $exe" }
 $srcIco = Join-Path $Root 'build\icon.ico'
 if (-not (Test-Path $srcIco)) { Write-Error "build\icon.ico missing. Run `npm run icons` first." }
 
+# The icon deliberately does NOT live inside release\*-unpacked: electron-builder
+# deletes and recreates that folder on every package, which orphans the path the
+# shortcut points at and leaves Windows drawing a blank sheet of paper. Under
+# LocalAppData it survives rebuilds.
 $hash = (Get-FileHash $srcIco -Algorithm SHA256).Hash.Substring(0, 8).ToLower()
-$iconDir = Join-Path $unpacked.FullName 'icons'
+$iconDir = Join-Path $env:LOCALAPPDATA "$Name\icons"
 New-Item -ItemType Directory -Force -Path $iconDir | Out-Null
 
 $iconPath = Join-Path $iconDir "$Name-$hash.ico"

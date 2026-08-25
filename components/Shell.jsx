@@ -11,6 +11,9 @@ const NAV = [
   { href: '/settings/', label: 'Data' },
 ];
 
+/** Breathing room between the last header control and the OS caption buttons. */
+const GUTTER = 8;
+
 /** App chrome: title bar, navigation, theme toggle, and the no-engine banner. */
 export default function Shell({ title, children, right }) {
   const router = useRouter();
@@ -29,17 +32,36 @@ export default function Shell({ title, children, right }) {
       .info()
       .then((i) => {
         setInfo(i);
-        // The app draws its own title bar, so the header must leave room for
-        // the OS window buttons — on the right everywhere except macOS, where
-        // the traffic lights sit on the left.
-        if (i?.titleBarHeight) {
-          const root = document.documentElement;
-          root.classList.add('framed');
-          root.style.setProperty('--wc-right', i.windowControls === 'right' ? '146px' : '0px');
-          root.style.setProperty('--wc-left', i.windowControls === 'left' ? '78px' : '0px');
-        }
+        if (i?.titleBarHeight) document.documentElement.classList.add('framed');
       })
       .catch(() => {});
+  }, []);
+
+  /**
+   * Keep the caption-button reserve exact.
+   *
+   * The app draws its own title bar, so the header has to leave room for the OS
+   * window buttons. The preload injects a static reserve before the first paint;
+   * this narrows it to the real figure, which the compositor reports with no IPC
+   * and which changes when the window moves to a display at another scale.
+   */
+  useEffect(() => {
+    const wco = typeof navigator === 'undefined' ? null : navigator.windowControlsOverlay;
+    if (!wco?.visible) return undefined;
+
+    const root = document.documentElement;
+    const measure = () => {
+      const r = wco.getTitlebarAreaRect();
+      if (!r?.width) return; // overlay hidden (full screen) — keep the last good value
+      const right = Math.max(0, Math.round(window.innerWidth - (r.x + r.width)));
+      const left = Math.max(0, Math.round(r.x));
+      root.style.setProperty('--wc-right', `${right ? right + GUTTER : 0}px`);
+      root.style.setProperty('--wc-left', `${left ? left + GUTTER : 0}px`);
+    };
+
+    measure();
+    wco.addEventListener('geometrychange', measure);
+    return () => wco.removeEventListener('geometrychange', measure);
   }, []);
 
   const fadeTimer = useRef(null);

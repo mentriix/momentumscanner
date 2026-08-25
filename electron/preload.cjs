@@ -9,7 +9,25 @@
  * disabled and an .mjs extension, and a .cjs preload works everywhere.
  */
 
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webFrame } = require('electron');
+
+/**
+ * Reserve room for the OS caption buttons before the first paint.
+ *
+ * The renderer used to learn this width from `app:info`, an async IPC round
+ * trip that only resolves once the window is already on screen. For those few
+ * frames the header laid itself out with no reserve at all, so its right-hand
+ * controls painted underneath the minimise button — a blue rectangle in the
+ * caption strip — and then jumped left. A preload runs at document start, so
+ * injecting the reserve here means the very first frame is already correct.
+ * `Shell` refines the figure from `navigator.windowControlsOverlay`, which is
+ * exact; these literals only have to be close enough that nothing shifts.
+ */
+webFrame.insertCSS(
+  process.platform === 'darwin'
+    ? ':root{--wc-left:78px;--wc-right:0px}'
+    : ':root{--wc-left:0px;--wc-right:146px}',
+);
 
 const progressHandlers = new Set();
 
