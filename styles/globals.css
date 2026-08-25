@@ -1,107 +1,456 @@
-/* ─────────────────────────────────────────────────────────────────────────
-   Nasdaq Momentum Scanner — Dual Theme
-   ───────────────────────────────────────────────────────────────────────── */
+/* ═══════════════════════════════════════════════════════════════════════════
+   Momentum Scanner — desktop theme
+   Dark by default (this is a tool you stare at for hours); light available.
+   ═══════════════════════════════════════════════════════════════════════════ */
 
-*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
 
-/* ══ DARK MODE (default) ══════════════════════════════════════════════════ */
 :root {
-  --bg:   #0c0c10;
-  --s1:   #121218;
-  --s2:   #18181f;
-  --s3:   #1e1e28;
+  --bg: #0b0c10;
+  --s1: #101218;
+  --s2: #161923;
+  --s3: #1e2230;
+  --s4: #272c3c;
 
-  --b1:   #26262f;
-  --b2:   #32323e;
+  --b1: #232838;
+  --b2: #313850;
 
-  --fg:   #f0f0f5;
-  --fg-2: #9090aa;
-  --fg-3: #52526a;
+  --fg: #eef1f8;
+  --fg-2: #9aa3bd;
+  --fg-3: #6e7896;
 
-  --accent:        #4f8cf5;
-  --accent-dim:    rgba(79,140,245,0.14);
-  --accent-border: rgba(79,140,245,0.35);
+  --accent: #4d8dff;
+  --accent-dim: rgba(77, 141, 255, 0.14);
+  --accent-border: rgba(77, 141, 255, 0.4);
 
-  --green:     #2dd36f;
-  --green-dim: rgba(45,211,111,0.13);
-  --red:       #f0524f;
-  --red-dim:   rgba(240,82,79,0.13);
-  --amber:     #ffa040;
-  --cyan:      #1ec8e8;
+  --green: #22c98a;
+  --green-dim: rgba(34, 201, 138, 0.14);
+  --red: #f05d5d;
+  --red-dim: rgba(240, 93, 93, 0.14);
+  --amber: #ffb23f;
+  --amber-dim: rgba(255, 178, 63, 0.14);
+  --violet: #a97bff;
+  --cyan: #2ad4e8;
 
-  --hdr-bg: rgba(12,12,16,0.88);
-  --radius: 5px;
-  --hh:     52px;
-  --font-sans: 'Inter', system-ui, sans-serif;
-  --font-mono: 'JetBrains Mono', monospace;
+  --star: #ffc247;
+
+  /* Moving averages. Distinct hues rather than a single ramp, so the 10 and the
+     50 are never confused at a glance on a busy chart. */
+  --ma10: #ff5fbe;
+  --ma20: #ffcf3d;
+  --ma50: #f0524f;
+  --ma200: #e6ebf5;
+
+  --radius: 6px;
+  --hh: 50px;
+  --font-sans: var(--font-inter), 'Segoe UI', system-ui, sans-serif;
+  --font-mono: var(--font-mono-jb), 'Cascadia Mono', Consolas, monospace;
 }
 
-/* ══ NYSE MODE (red accent) ═══════════════════════════════════════════════ */
-html.nyse {
-  --accent:        #e8504f;
-  --accent-dim:    rgba(232,80,79,0.14);
-  --accent-border: rgba(232,80,79,0.35);
-}
-
-html.nyse.light {
-  --accent:        #cc2222;
-  --accent-dim:    rgba(204,34,34,0.10);
-  --accent-border: rgba(204,34,34,0.30);
-}
-
-/* ══ LIGHT MODE ═══════════════════════════════════════════════════════════ */
 html.light {
-  --bg:   #f5f5f8;
-  --s1:   #ffffff;
-  --s2:   #fafafc;
-  --s3:   #f0f0f4;
+  --bg: #f4f5f9;
+  --s1: #ffffff;
+  --s2: #fafbfd;
+  --s3: #eef0f6;
+  --s4: #e3e7f0;
 
-  --b1:   #e2e2ea;
-  --b2:   #d0d0dc;
+  --b1: #e0e4ee;
+  --b2: #ccd2e0;
 
-  --fg:   #111118;
-  --fg-2: #505068;
-  --fg-3: #9090a8;
+  --fg: #131722;
+  --fg-2: #59627a;
+  --fg-3: #737c93;
 
-  --accent:        #2c6fe8;
-  --accent-dim:    rgba(44,111,232,0.1);
-  --accent-border: rgba(44,111,232,0.3);
+  --accent: #2563eb;
+  --accent-dim: rgba(37, 99, 235, 0.1);
+  --accent-border: rgba(37, 99, 235, 0.3);
 
-  --green:     #16a34a;
-  --green-dim: rgba(22,163,74,0.1);
-  --red:       #dc2626;
-  --red-dim:   rgba(220,38,38,0.1);
-  --amber:     #d97706;
-  --cyan:      #0891b2;
+  --green: #0e9f6e;
+  --green-dim: rgba(14, 159, 110, 0.12);
+  --red: #dc4040;
+  --red-dim: rgba(220, 64, 64, 0.12);
+  --amber: #d97706;
+  --amber-dim: rgba(217, 119, 6, 0.12);
+  --violet: #7c3aed;
+  --cyan: #0891b2;
+  --star: #e0a010;
 
-  --hdr-bg: rgba(245,245,248,0.9);
+  --ma10: #db2a86;
+  --ma20: #c98a00;
+  --ma50: #dc4040;
+  /* White would vanish on a light background — the 200-day goes dark instead. */
+  --ma200: #4a5266;
 }
 
-/* ── Base ── */
-html { font-size: 14px; }
+html,
+body {
+  height: 100%;
+}
 
 body {
   background: var(--bg);
   color: var(--fg);
   font-family: var(--font-sans);
+  font-size: 14px;
   line-height: 1.5;
-  min-height: 100vh;
   -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  transition: background 0.2s, color 0.2s;
+  overflow-y: scroll;
 }
 
-/* ── Scrollbar ── */
-::-webkit-scrollbar       { width: 5px; height: 5px; }
-::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: var(--b2); border-radius: 99px; }
-::-webkit-scrollbar-thumb:hover { background: var(--fg-3); }
+a {
+  color: inherit;
+  text-decoration: none;
+}
 
-/* ── Layout ── */
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+::selection {
+  background: var(--accent-dim);
+}
+
+/* ── Theme cross-fade ─────────────────────────────────────────────────────
+   Swapping the custom properties repaints every surface in one frame, which
+   reads as a hard flash. The toggle adds `.theming` for a moment so the change
+   eases instead; it is removed straight after, because leaving a global
+   transition in place would make ordinary hovers feel sluggish. */
+
+html.theming,
+html.theming *,
+html.theming *::before,
+html.theming *::after {
+  transition:
+    background-color 240ms ease,
+    border-color 240ms ease,
+    color 240ms ease,
+    fill 240ms ease,
+    stroke 240ms ease,
+    box-shadow 240ms ease !important;
+  transition-delay: 0ms !important;
+}
+
+/* Scrollbars */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: var(--bg);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--s4);
+  border-radius: 5px;
+  border: 2px solid var(--bg);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--b2);
+}
+
+/* ── Layout primitives ── */
+
 .container {
-  max-width: 1380px;
+  max-width: 1560px;
   margin: 0 auto;
-  padding: 0 24px;
+  padding: 0 20px;
+  width: 100%;
 }
 
-::selection { background: var(--accent-dim); color: var(--fg); }
+/* ── Window drag regions ──────────────────────────────────────────────────
+   The app hosts its own title bar, so the header strip moves the window.
+   Anything clickable inside it has to opt back out, or it would only drag. */
+
+.drag {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+.nodrag,
+.drag button,
+.drag a,
+.drag input,
+.drag select,
+.drag label {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+/* Text is not selectable in a drag region anyway; saying so avoids the
+   I-beam cursor appearing over something that cannot be selected. */
+.drag {
+  user-select: none;
+  cursor: default;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.muted {
+  color: var(--fg-2);
+}
+.muted2 {
+  color: var(--fg-3);
+}
+.pos {
+  color: var(--green);
+}
+.neg {
+  color: var(--red);
+}
+.amber {
+  color: var(--amber);
+}
+
+/* ── Shared widgets ── */
+
+.card {
+  background: var(--s1);
+  border: 1px solid var(--b1);
+  border-radius: var(--radius);
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  background: var(--s3);
+  border: 1px solid var(--b1);
+  border-radius: var(--radius);
+  color: var(--fg-2);
+  font-size: 0.8rem;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+.btn:hover:not(:disabled) {
+  background: var(--s4);
+  color: var(--fg);
+  border-color: var(--b2);
+}
+.btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+.btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
+.btn.primary:hover:not(:disabled) {
+  filter: brightness(1.1);
+  background: var(--accent);
+  color: #fff;
+}
+.btn.danger:hover:not(:disabled) {
+  color: var(--red);
+  border-color: var(--red);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.field > label {
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--fg-3);
+}
+.field input,
+.field select {
+  height: 32px;
+  padding: 0 9px;
+  background: var(--s2);
+  border: 1px solid var(--b1);
+  border-radius: 7px;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  outline: none;
+  transition: border-color 0.14s, background 0.14s, box-shadow 0.14s;
+}
+.field input:hover,
+.field select:hover {
+  border-color: var(--b2);
+}
+.field input:focus,
+.field select:focus {
+  background: var(--s1);
+  border-color: var(--accent-border);
+  box-shadow: 0 0 0 3px var(--accent-dim);
+}
+.field input[type='checkbox'] {
+  height: auto;
+  width: auto;
+  accent-color: var(--accent);
+}
+
+/* The platform draws number spinners and the select arrow itself, ignoring the
+   theme — on a dark surface they appear as bright grey blocks that plainly do
+   not belong. Suppress both and supply our own. */
+input[type='number']::-webkit-outer-spin-button,
+input[type='number']::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  appearance: none;
+  margin: 0;
+}
+input[type='number'] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+.field select {
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  padding-right: 26px;
+  cursor: pointer;
+  /* Chevron drawn in the label colour; encoded inline so nothing is fetched. */
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%235d6683' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+}
+html.light .field select {
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%238d95ab' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+}
+.field select option {
+  background: var(--s2);
+  color: var(--fg);
+}
+
+/* Date inputs get the same treatment: the native calendar glyph is a light
+   icon that reads as a foreign element on the dark panels. */
+input[type='date']::-webkit-calendar-picker-indicator {
+  filter: invert(0.55);
+  cursor: pointer;
+  opacity: 0.6;
+  transition: opacity 0.14s;
+}
+input[type='date']::-webkit-calendar-picker-indicator:hover {
+  opacity: 1;
+}
+html.light input[type='date']::-webkit-calendar-picker-indicator {
+  filter: none;
+}
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 3px;
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.banner {
+  padding: 10px 14px;
+  border-radius: var(--radius);
+  font-size: 0.82rem;
+  margin-bottom: 14px;
+  border: 1px solid;
+}
+.banner.warn {
+  background: var(--amber-dim);
+  border-color: rgba(255, 178, 63, 0.35);
+  color: var(--amber);
+}
+.banner.err {
+  background: var(--red-dim);
+  border-color: rgba(240, 93, 93, 0.35);
+  color: var(--red);
+}
+.banner.info {
+  background: var(--accent-dim);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+table.grid {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+table.grid thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--s2);
+  padding: 7px 10px;
+  font-size: 0.63rem;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--fg-2);
+  text-align: right;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--b1);
+}
+table.grid thead th:first-child,
+table.grid thead th.left {
+  text-align: left;
+}
+table.grid tbody td {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--b1);
+  text-align: right;
+  white-space: nowrap;
+}
+table.grid tbody td:first-child,
+table.grid tbody td.left {
+  text-align: left;
+}
+table.grid tbody tr:hover {
+  background: var(--s2);
+}
+table.grid tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.spin {
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  border: 2px solid var(--b2);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.track {
+  height: 4px;
+  background: var(--s3);
+  border-radius: 2px;
+  overflow: hidden;
+}
+.track > div {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.2s;
+}

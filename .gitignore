@@ -5,6 +5,12 @@ node_modules/
 .next/
 out/
 
+# Electron build output
+release/
+
+# Local market-data store (regenerate with `npm run sync`)
+data/
+
 # Env files
 .env
 .env.local
@@ -17,3 +23,12 @@ Thumbs.db
 # Logs
 *.log
 npm-debug.log*
+electron-out.log
+electron-err.log
+
+# Icon preview artifacts (build/icon.ico and build/icon.png are tracked)
+build/icon-256.png
+build/icon-sizes.png
+
+# Dev-only fixtures dropped into the export by scripts/fixture.js
+out/_*.json

@@ -1,0 +1,263 @@
+/**
+ * Composite scoring and the 1-5 star rating.
+ *
+ * The score is a weighted blend of nine independent dimensions. What makes it
+ * more than an opinion is the calibration step: backtest/calibrate.js buckets
+ * historical trades by this exact score and measures what each bucket actually
+ * returned. The star thresholds are then set from those buckets, so "5 stars"
+ * means "the score band that historically produced the best expectancy", not
+ * "a number I liked".
+ *
+ * Until a calibration file exists the app falls back to fixed thresholds and
+ * says so in the UI, because an uncalibrated star is a guess.
+ */
+
+import fs from 'node:fs';
+import { paths } from './config.js';
+import { ramp, clamp, round } from './util.js';
+import { trendTemplate } from './indicators.js';
+import { STATE } from './patterns/common.js';
+import { predictR, starsForR, explain } from './backtest/model.js';
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Dimension weights
+// ─────────────────────────────────────────────────────────────────────────────
+
+export const WEIGHTS = {
+  pattern: 0.20,     // how clean the structure is
+  rs: 0.18,          // relative strength vs the market
+  trend: 0.14,       // stage-2 / trend-template health
+  volume: 0.12,      // dry-up in the base, accumulation signature
+  volatility: 0.09,  // enough ADR to pay, not so much it is noise
+  risk: 0.09,        // how tight the stop is relative to the target move
+  proximity: 0.08,   // how close to the trigger
+  liquidity: 0.06,   // tradability
+  regime: 0.04,      // market backdrop
+};
+
+/**
+ * The weights actually in force: the fitted vector from the last calibration
+ * when one was adopted, otherwise the hand-set defaults above.
+ */
+export function activeWeights() {
+  const cal = loadCalibration();
+  const w = cal?.weights;
+  if (!w) return WEIGHTS;
+  for (const k of Object.keys(WEIGHTS)) if (!Number.isFinite(w[k])) return WEIGHTS;
+  return w;
+}
+
+/**
+ * Score one setup. All inputs are point-in-time.
+ *
+ * @param {object} ctx
+ * @param {object} ctx.s        Series
+ * @param {object} ctx.ind      indicator bundle
+ * @param {number} ctx.i        bar index
+ * @param {object} ctx.setup    Setup from a detector
+ * @param {number} ctx.rsRank   0-99 relative-strength rank across the universe
+ * @param {number} ctx.regimeScore 0-100
+ * @returns {{total:number, parts:object, features:object}}
+ */
+export function scoreSetup({ s, ind, i, setup, rsRank = 50, regimeScore = 50 }) {
+  const c = s.c[i];
+  const adr = ind.adr20[i];
+  const tt = trendTemplate(s, ind, i);
+
+  // 1. Pattern quality, straight from the detector.
+  const pattern = setup.quality;
+
+  // 2. Relative strength. Rank dominates; the RS line making a new high while
+  //    price is still based is the single most reliable pre-breakout tell.
+  const rsLineNewHigh =
+    ind.rsLine && ind.rsLineHi ? (ind.rsLine[i] >= ind.rsLineHi[i] * 0.998 ? 1 : 0) : 0;
+  const rs = clamp(rsRank * 0.82 + rsLineNewHigh * 18, 0, 100);
+
+  // 3. Trend health.
+  const trend =
+    (tt.count / 8) * 62 +
+    ramp(ind.ma50Slope[i], 0, 6) * 20 +
+    ramp(ind.distHigh[i], -30, 0) * 18;
+
+  // 4. Volume signature.
+  const dryUp = Number.isFinite(ind.volDryUp[i]) ? ind.volDryUp[i] : 1;
+  const udv = Number.isFinite(ind.upDownVol[i]) ? ind.upDownVol[i] : 1;
+  const triggerVol = setup.state === STATE.TRIGGERED ? (ind.volRatio[i] ?? 1) : 1;
+  const volume =
+    (1 - ramp(dryUp, 0.45, 1.25)) * 40 +
+    ramp(udv, 0.85, 1.9) * 34 +
+    (setup.state === STATE.TRIGGERED ? ramp(triggerVol, 1.1, 3.5) * 26 : 13);
+
+  // 5. Volatility. Backtesting says this monotonically favours movement far
+  //    longer than intuition suggests: through ~2 500 trades, ADR >= 5% earned
+  //    0.45R against a 0.12R baseline, with a lower win rate and much larger
+  //    winners. So the curve rises to 8% and holds, rather than peaking at 6%
+  //    and punishing everything above it. It does taper past 16%, where the
+  //    initial stop starts getting hit by noise alone.
+  const volatility = Number.isFinite(adr)
+    ? adr <= 8
+      ? ramp(adr, 1.5, 8) * 100
+      : adr <= 16
+        ? 100
+        : clamp(100 - (adr - 16) * 7, 25, 100)
+    : 40;
+
+  // 6. Risk quality — a tight stop means more R per point of move.
+  const risk = (1 - ramp(setup.riskPct, 2.5, 12)) * 100;
+
+  // 7. Proximity to the trigger, by state.
+  const proximity =
+    setup.state === STATE.TRIGGERED
+      ? 100
+      : setup.state === STATE.IMMINENT
+        ? 60 + (1 - ramp(setup.distToPivotPct, 0, 4)) * 40
+        : setup.state === STATE.FORMING
+          ? (1 - ramp(setup.distToPivotPct, 4, 18)) * 55
+          : 15; // EXTENDED
+
+  // 8. Liquidity. Treated as a floor, not a virtue: below roughly $2M a day
+  //    the fills stop resembling the backtest, but above ~$8M more liquidity
+  //    buys nothing (in testing, the LESS liquid half actually returned more).
+  //    So this saturates instead of rewarding mega-caps for being mega-caps.
+  const dv = ind.dollarVol[i] ?? 0;
+  const liquidity = ramp(Math.log10(Math.max(dv, 1e4)), 5.3, 6.9) * 100; // ~$200k to ~$8M
+
+  // 9. Regime.
+  const regime = regimeScore;
+
+  const parts = { pattern, rs, trend, volume, volatility, risk, proximity, liquidity, regime };
+  const weights = activeWeights();
+  let total = 0;
+  for (const k in weights) total += clamp(parts[k] ?? 0, 0, 100) * weights[k];
+
+  // Hard penalties for things no weighting should be allowed to paper over.
+  if (setup.state === STATE.EXTENDED) total *= 0.55;
+  if (tt.count <= 3) total *= 0.8;
+  if (dv < 1_000_000) total *= 0.75;
+
+  const features = {
+    ...setup.features,
+    setupType: setup.type,
+    state: setup.state,
+    rsRank,
+    rsLineNewHigh: Boolean(rsLineNewHigh),
+    trendTemplateCount: tt.count,
+    trendTemplatePass: tt.pass,
+    adr: round(adr, 2),
+    atrPct: round(ind.atrPct14[i], 2),
+    distHighPct: round(ind.distHigh[i], 2),
+    aboveLowPct: round(ind.aboveLow[i], 1),
+    dollarVol: Math.round(dv),
+    volDryUp: round(dryUp, 3),
+    upDownVol: round(udv, 3),
+    volRatio: round(ind.volRatio[i], 2),
+    rsi14: round(ind.rsi14[i], 1),
+    adx14: round(ind.adx14[i], 1),
+    roc21: round(ind.roc21[i], 1),
+    roc63: round(ind.roc63[i], 1),
+    roc126: round(ind.roc126[i], 1),
+    riskPct: round(setup.riskPct, 2),
+    distToPivotPct: round(setup.distToPivotPct, 2),
+    regimeScore: Math.round(regimeScore),
+    aboveMA50: c > ind.ma50[i],
+    aboveMA200: c > ind.ma200[i],
+  };
+
+  return { total: clamp(total, 0, 100), parts, features };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Stars
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Fallback thresholds, used only until a backtest calibration exists. */
+export const DEFAULT_STAR_CUTS = [42, 54, 65, 76];
+
+let _cal = null;
+let _calLoadedAt = 0;
+
+/** Load the calibration produced by the backtester, if any. */
+export function loadCalibration({ force = false } = {}) {
+  if (!force && _cal && Date.now() - _calLoadedAt < 30_000) return _cal;
+  try {
+    const raw = JSON.parse(fs.readFileSync(paths.calibration, 'utf8'));
+    if (Array.isArray(raw.starCuts) && raw.starCuts.length === 4) {
+      _cal = raw;
+      _calLoadedAt = Date.now();
+      return _cal;
+    }
+  } catch {
+    /* not calibrated yet */
+  }
+  _cal = null;
+  _calLoadedAt = Date.now();
+  return null;
+}
+
+export function clearCalibrationCache() {
+  _cal = null;
+  _calLoadedAt = 0;
+}
+
+/**
+ * Map a setup to 1-5 stars.
+ *
+ * Preference order:
+ *   1. the evidence model, when one passed out-of-sample validation — stars are
+ *      then bands of measured expected R;
+ *   2. calibrated composite-score cuts from a backtest;
+ *   3. fixed defaults, flagged as uncalibrated so the UI can say so.
+ *
+ * `row` carries the features the model reads (setup, state, regime, features).
+ */
+export function starsFor(score, setupType = null, row = null) {
+  const cal = loadCalibration();
+
+  if (cal?.model?.adopt && row) {
+    const expectedR = predictR(row, cal.model);
+    if (Number.isFinite(expectedR)) {
+      return {
+        stars: starsForR(expectedR, cal.model.starCuts),
+        source: 'model',
+        cuts: cal.model.starCuts,
+        expectedR: Math.round(expectedR * 1000) / 1000,
+      };
+    }
+  }
+
+  let cuts = DEFAULT_STAR_CUTS;
+  let source = 'default';
+  if (cal) {
+    cuts = cal.starCuts;
+    source = 'calibrated';
+    const byType = cal.byType?.[setupType];
+    if (byType?.starCuts && byType.samples >= 60) {
+      cuts = byType.starCuts;
+      source = 'calibrated:type';
+    }
+  }
+
+  let stars = 1;
+  for (let k = 0; k < cuts.length; k++) if (score >= cuts[k]) stars = k + 2;
+  return { stars, source, cuts };
+}
+
+/**
+ * Historical performance of a star band. When the evidence model is in force
+ * these are holdout numbers — trades the model never saw while being fitted.
+ * Returns null when the app has no backtest to speak from.
+ */
+export function starStats(stars, setupType = null) {
+  const cal = loadCalibration();
+  if (!cal) return null;
+  if (cal.model?.adopt) return cal.model.starStats?.[stars] ?? null;
+  const byType = setupType ? cal.byType?.[setupType]?.stars?.[stars] : null;
+  return byType ?? cal.stars?.[stars] ?? null;
+}
+
+/** Per-factor contributions behind a star rating, for the UI's "why" panel. */
+export function explainStars(row) {
+  const cal = loadCalibration();
+  if (!cal?.model?.adopt) return [];
+  return explain(row, cal.model);
+}

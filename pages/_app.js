@@ -1,26 +1,19 @@
-import { Inter } from 'next/font/google';
-import { JetBrains_Mono } from 'next/font/google';
+import { Inter, JetBrains_Mono } from 'next/font/google';
 import '../styles/globals.css';
 
-// Optimised font loading — no runtime Google Fonts request, fonts are
-// inlined/self-hosted automatically by Next.js at build time.
-const inter = Inter({
-  subsets: ['latin'],
-  variable: '--font-sans',
-  display: 'swap',
-});
-
+// Self-hosted at build time, so the packaged app never reaches out to Google.
+const inter = Inter({ subsets: ['latin'], variable: '--font-inter', display: 'swap' });
 const mono = JetBrains_Mono({
   subsets: ['latin'],
-  variable: '--font-mono',
+  variable: '--font-mono-jb',
   display: 'swap',
   weight: ['400', '500', '600'],
 });
 
 export default function App({ Component, pageProps }) {
   return (
-    <main className={`${inter.variable} ${mono.variable}`}>
+    <div className={`${inter.variable} ${mono.variable}`}>
       <Component {...pageProps} />
-    </main>
+    </div>
   );
 }

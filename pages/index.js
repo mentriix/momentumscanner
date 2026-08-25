@@ -1,514 +1,684 @@
-import Head from 'next/head';
-import { useState, useCallback, useEffect, useRef } from 'react';
-import FilterPanel from '../components/FilterPanel';
-import StockTable from '../components/StockTable';
-import LoadingSpinner from '../components/LoadingSpinner';
+/**
+ * Scanner — the main screen.
+ *
+ * Reads the local store and lists rated setups, grouped by how close each one
+ * is to actually triggering: breaking out today, coiled right under the pivot,
+ * or still building. That ordering is the point of the app — a watchlist of
+ * things about to move is more useful than a list of things that already did.
+ */
 
-const TABS = [
-  { id: '1M', longLabel: '1 Month',  desc: 'Close / MIN(Low, 22d)',  key: 'tab1M' },
-  { id: '3M', longLabel: '3 Months', desc: 'Close / MIN(Low, 56d)',  key: 'tab3M' },
-  { id: '6M', longLabel: '6 Months', desc: 'Close / MIN(Low, 126d)', key: 'tab6M' },
-];
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import Shell from '../components/Shell';
+import SymbolPanel from '../components/SymbolPanel';
+import { Stars, StatePill, SetupPill, RegimePill, Progress, Empty } from '../components/bits';
+import { api, fmt, useBridge, onProgress, SETUP_LABEL } from '../ui/api';
+import {
+  NumField,
+  TextField,
+  SelectField,
+  Segmented,
+  StarPicker,
+  SearchIcon,
+  compactNumber,
+  parseCompact,
+} from '../components/controls';
+import { loadPrefs, savePrefs, putScan, getScan, lastScan } from '../ui/prefs';
 
-const DEFAULT_FILTERS = {
-  minPrice: '', maxPrice: '',
-  minADR: 6, minDollarVolume: 1000000, percentileCutoff: 93,
-  requireStage2: false, minRS: '', maxDistFromHigh: '',
+const ALL_SETUPS = ['VCP', 'FLAT_BASE', 'CUP_HANDLE', 'HTF', 'EP', 'MA_PULLBACK', 'POCKET_PIVOT', 'INSIDE_COIL'];
+const ALL_STATES = ['TRIGGERED', 'IMMINENT', 'FORMING', 'EXTENDED'];
+
+const DEFAULTS = {
+  minStars: 1,
+  minRS: 0,
+  minADR: 2,
+  minDollarVolume: 2000000,
+  minPrice: 3,
+  maxPrice: 0,
+  maxRiskPct: 12,
+  requireTrendTemplate: false,
+  exchange: 'all',
+  states: ['TRIGGERED', 'IMMINENT', 'FORMING'],
+  setups: ALL_SETUPS,
 };
 
-/* ── Theme hook — persists in localStorage, sets class on <html> ── */
-function useTheme() {
-  const [dark, setDark] = useState(true);
+const COLUMNS = [
+  { key: 'symbol', label: 'Symbol', left: true },
+  { key: 'setup', label: 'Setup', left: true, sort: false },
+  { key: 'state', label: 'State', left: true, sort: false },
+  { key: 'stars', label: 'Rating' },
+  { key: 'price', label: 'Price' },
+  { key: 'changePct', label: 'Chg' },
+  { key: 'pivot', label: 'Trigger' },
+  { key: 'distToPivotPct', label: 'To trigger' },
+  { key: 'stop', label: 'Stop' },
+  { key: 'riskPct', label: 'Risk' },
+  { key: 'rr', label: 'R:R' },
+  { key: 'rsRank', label: 'RS' },
+  { key: 'adr', label: 'ADR' },
+  { key: 'dollarVol', label: '$ Vol' },
+  { key: 'distHighPct', label: 'vs High' },
+];
+
+export default function ScannerPage() {
+  const [filters, setFilters] = useState(DEFAULTS);
+  const [status, setStatus] = useState(null);
+  const [result, setResult] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState(null);
+  const [error, setError] = useState(null);
+  const [selected, setSelected] = useState(null);
+  const [sort, setSort] = useState({ key: null, dir: 'desc' });
+  const [query, setQuery] = useState('');
+  const [restored, setRestored] = useState(false);
+  const bridge = useBridge();
+
+  useEffect(() => onProgress(setProgress), []);
 
   useEffect(() => {
-    const saved = localStorage.getItem('theme');
-    const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-    const isDark = saved ? saved === 'dark' : prefersDark;
-    setDark(isDark);
-    document.documentElement.classList.toggle('light', !isDark);
+    if (bridge !== true) return;
+    api.status().then(setStatus).catch((e) => setError(e.message));
+  }, [bridge]);
+
+  /**
+   * Run a scan. `overrides` carries the filter change that triggered it, since
+   * a control commits and re-scans in the same tick and the state update has
+   * not landed in this closure yet.
+   */
+  const scan = useCallback(
+    async (overrides) => {
+      const active = { ...filters, ...(overrides ?? {}) };
+      setBusy(true);
+      setError(null);
+      setProgress(null);
+      try {
+        const res = await api.scan(active);
+        setResult(res);
+        putScan(active, res);
+        api.status().then(setStatus).catch(() => {});
+      } catch (e) {
+        setError(e.message);
+      } finally {
+        setBusy(false);
+        setProgress(null);
+      }
+    },
+    [filters],
+  );
+
+  // Restore saved filters before anything is scanned, so the first run uses the
+  // user's settings rather than the defaults. Reading storage here rather than
+  // in the initial state keeps the first render identical to the exported HTML.
+  useEffect(() => {
+    const saved = loadPrefs('scanner', DEFAULTS);
+    setFilters(saved);
+    setSort(loadPrefs('scannerSort', { key: null, dir: 'desc' }));
+    const prior = getScan(saved) ?? lastScan();
+    if (prior) setResult(prior);
+    setRestored(true);
   }, []);
 
-  const toggle = useCallback(() => {
-    setDark(prev => {
-      const next = !prev;
-      document.documentElement.classList.toggle('light', !next);
-      localStorage.setItem('theme', next ? 'dark' : 'light');
-      return next;
-    });
-  }, []);
-
-  return { dark, toggle };
-}
-
-export default function Home() {
-  const { dark, toggle } = useTheme();
-  const [tab, setTab]         = useState('1M');
-  const [exchange, setExchange] = useState('nasdaq');
+  // Persist whenever the filters or the sort column settle.
+  useEffect(() => {
+    if (restored) savePrefs('scanner', filters);
+  }, [filters, restored]);
 
   useEffect(() => {
-    document.documentElement.classList.toggle('nyse', exchange === 'nyse');
-  }, [exchange]);
-  const [filters, setFilters] = useState(DEFAULT_FILTERS);
-  const [loading, setLoading] = useState(false);
-  const [error, setError]     = useState(null);
-  const [data, setData]       = useState(null);
-  const [progress, setProgress] = useState({ done: 0, total: 0, status: '', phase: '' });
-  const esRef = useRef(null);
+    if (restored) savePrefs('scannerSort', sort);
+  }, [sort, restored]);
 
-  const scan = useCallback((bust = false) => {
-    // Close any previous stream
-    if (esRef.current) { esRef.current.close(); esRef.current = null; }
+  // Auto-run once the store is known to hold data — but only after the saved
+  // filters are in place, and only when no cached result already answers them.
+  useEffect(() => {
+    if (!restored || busy || result) return;
+    if (!(status?.store?.symbols > 0)) return;
+    scan();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status, restored]);
 
-    setLoading(true); setError(null);
-    setProgress({ done: 0, total: 0, status: '' });
+  const set = (patch) => setFilters((f) => ({ ...f, ...patch }));
 
-    const params = new URLSearchParams({
-      minPrice:         filters.minPrice        ?? '',
-      maxPrice:         filters.maxPrice        ?? '',
-      minADR:           filters.minADR,
-      minDollarVolume:  filters.minDollarVolume,
-      percentileCutoff: filters.percentileCutoff,
-      requireStage2:    filters.requireStage2   ? 'true' : 'false',
-      minRS:            filters.minRS           ?? '',
-      maxDistFromHigh:  filters.maxDistFromHigh ?? '',
-      exchange,
-      bust:             bust.toString(),
-    });
+  const rows = useMemo(() => {
+    let r = result?.rows ?? [];
+    if (query.trim()) {
+      const q = query.trim().toUpperCase();
+      r = r.filter((x) => x.symbol.includes(q) || (x.name ?? '').toUpperCase().includes(q));
+    }
+    if (sort.key) {
+      const dir = sort.dir === 'asc' ? 1 : -1;
+      r = [...r].sort((a, b) => {
+        const av = a[sort.key];
+        const bv = b[sort.key];
+        if (typeof av === 'string') return av.localeCompare(bv) * dir;
+        return ((av ?? 0) - (bv ?? 0)) * dir;
+      });
+    }
+    return r;
+  }, [result, sort, query]);
 
-    const es = new EventSource(`/api/scan-stream?${params}`);
-    esRef.current = es;
-
-    es.addEventListener('status',   e => setProgress(p => ({ ...p, status: JSON.parse(e.data).message })));
-    es.addEventListener('progress', e => {
-      const { done, total, phase } = JSON.parse(e.data);
-      setProgress(p => ({ ...p, done, total, phase: phase || p.phase }));
-    });
-    es.addEventListener('result', e => {
-      setData(JSON.parse(e.data));
-      setLoading(false);
-      es.close(); esRef.current = null;
-    });
-    es.addEventListener('error', e => {
-      try { setError(JSON.parse(e.data).message); } catch { setError('Connection error'); }
-      setLoading(false);
-      es.close(); esRef.current = null;
-    });
-    es.onerror = () => {
-      setError('Connection lost');
-      setLoading(false);
-      es.close(); esRef.current = null;
-    };
-  }, [filters, exchange]);
-
-  const activeDef  = TABS.find(t => t.id === tab);
-  const activeRows = data?.[activeDef?.key] ?? [];
+  const noData = status && status.store.symbols === 0;
 
   return (
-    <>
-      <Head>
-        <title>Momentum Stock Scanner</title>
-        <meta name="viewport" content="width=device-width, initial-scale=1" />
-        <meta name="description" content="Nasdaq momentum scanner — TC2000 formulas" />
-        <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-      </Head>
+    <Shell
+      title="Scanner"
+      right={
+        <>
+          {result?.regime && <RegimePill regime={result.regime} />}
+          <button className="btn primary" onClick={() => scan()} disabled={busy || bridge === false}>
+            {busy ? <><span className="spin" /> Scanning</> : 'Run scan'}
+          </button>
+        </>
+      }
+    >
+      {error && <div className="banner err">{error}</div>}
 
-      {/* ── Header ─────────────────────────────────────────────────── */}
-      <header className="hdr">
-        <div className="container hdr-inner">
+      {noData && (
+        <Empty title="No market data yet">
+          The scanner reads from a local store of daily bars, so the first step is a one-time download. Open{' '}
+          <b>Data</b> and run a sync — a few thousand symbols with three years of history takes a minute or two, and
+          every scan after that is instant.
+        </Empty>
+      )}
 
-          {/* Logo */}
-          <div className="brand">
-            <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
-              <rect width="20" height="20" rx="5" fill="var(--accent)" fillOpacity="0.15"/>
-              <path d="M3.5 14.5L7.5 9L11 12.5L16 5.5"
-                stroke="var(--accent)" strokeWidth="1.8"
-                strokeLinecap="round" strokeLinejoin="round"/>
-            </svg>
-            <span className="brand-name">Momentum Scanner</span>
-            <span className="brand-tag">MOMENTUM</span>
+      {!noData && (
+        <>
+          <FilterBar filters={filters} set={set} onScan={scan} query={query} setQuery={setQuery} />
 
-            {/* Exchange selector */}
-            <div className="exch-wrap">
-              <button
-                className={`exch-btn ${exchange === 'nasdaq' ? 'active' : ''}`}
-                onClick={() => { setExchange('nasdaq'); setData(null); }}
-                disabled={loading}
-              >NASDAQ</button>
-              <button
-                className={`exch-btn ${exchange === 'nyse' ? 'active' : ''}`}
-                onClick={() => { setExchange('nyse'); setData(null); }}
-                disabled={loading}
-              >NYSE</button>
-            </div>
-          </div>
+          {busy && <Progress progress={progress} label="Scanning local store…" />}
 
-          {/* Right side */}
-          <div className="hdr-right">
-            {data && (
-              <div className="meta">
-                <Stat label="scanned"  value={data.totalScanned?.toLocaleString()} />
-                <Sep />
-                <Stat label="passed"   value={data.afterBaseFilters} />
-                <Sep />
-                <Stat label={data.fromCache ? 'cached' : 'time'}
-                      value={data.fromCache ? '⚡' : `${data.scanDurationSec}s`}
-                      accent />
-                <button className="re-btn" onClick={() => scan(true)} disabled={loading}>
-                  Refresh
-                </button>
-              </div>
-            )}
-
-            {/* Theme toggle */}
-            <button className="theme-btn" onClick={toggle} title={dark ? 'Switch to light mode' : 'Switch to dark mode'}>
-              {dark
-                ? <SunIcon />
-                : <MoonIcon />
-              }
-            </button>
-          </div>
-        </div>
-      </header>
-
-      {/* ── Main ───────────────────────────────────────────────────── */}
-      <main className="container body">
-
-        <FilterPanel filters={filters} onChange={setFilters}
-                     onScan={() => scan(false)} loading={loading} />
-
-
-        {error && <div className="err-bar">{error}</div>}
-
-        {loading && <LoadingSpinner status={progress.status} done={progress.done} total={progress.total} phase={progress.phase} />}
-
-        {!loading && data && (
-          <>
-            {/* Tabs */}
-            <div className="tabs">
-              {TABS.map(t => {
-                const n = data[t.key]?.length ?? 0;
-                return (
-                  <button key={t.id}
-                    className={`tab-btn ${tab === t.id ? 'on' : ''}`}
-                    onClick={() => setTab(t.id)}
-                  >
-                    {t.longLabel} Gainers
-                    <span className={`badge ${n ? 'lit' : ''}`}>{n}</span>
+          {result && !busy && (
+            <>
+              <div className="summary">
+                <span>
+                  <b className="mono">{rows.length}</b> setups
+                </span>
+                <Dot />
+                <span className="muted2">
+                  {result.counts.examined.toLocaleString()} symbols examined · {result.counts.withSetup} with a
+                  pattern
+                </span>
+                <Dot />
+                <span className="muted2">as of {result.asOf}</span>
+                <Dot />
+                <span className="muted2">{result.elapsedMs} ms</span>
+                {result.regime && (
+                  <>
+                    <Dot />
+                    <span className="muted2">{result.regime.summary}</span>
+                  </>
+                )}
+                <span className="right">
+                  <button className="btn" onClick={() => exportCSV(rows)} disabled={!rows.length}>
+                    Export CSV
                   </button>
-                );
-              })}
-              <span className="formula-pill">
-                {activeDef?.desc}
-              </span>
-            </div>
+                </span>
+              </div>
 
-            <StockTable rows={activeRows} tabLabel={activeDef?.longLabel} exchange={exchange} />
-          </>
-        )}
+              {!result.calibrated && (
+                <div className="banner warn">
+                  Star ratings are uncalibrated — they currently reflect a formula, not measured results. Run a
+                  backtest and press <b>Calibrate</b> on the Backtest screen to ground them in what these setups
+                  actually returned.
+                </div>
+              )}
 
-        {!loading && !data && !error && (
-          <div className="splash">
-            <div className="splash-icon">
-              <svg width="36" height="36" viewBox="0 0 36 36" fill="none">
-                <rect width="36" height="36" rx="10" fill="var(--accent)" fillOpacity="0.12"/>
-                <path d="M7 26L13 17L18.5 21.5L26 10"
-                  stroke="var(--accent)" strokeWidth="2.2"
-                  strokeLinecap="round" strokeLinejoin="round"/>
-              </svg>
-            </div>
-            <h1>Find Nasdaq Momentum</h1>
-            <p>Set your filters and click <strong>Scan Market</strong> to find stocks with strong momentum using TC2000-style formulas.</p>
-            <div className="formula-box">
-              <FormulaRow label="ADR %" code="100 × ( mean(H/L, 20 days) − 1 )" />
-              <FormulaRow label="Growth" code="Close / MIN( Low, N days )" />
-              <FormulaRow label="Rank" code="Top 7% by growth percentile" />
-            </div>
-          </div>
-        )}
-      </main>
+              {rows.length === 0 ? (
+                <Empty title="Nothing matched">
+                  No setup passed these filters. Loosen the rating floor, add setup types, or include the{' '}
+                  <b>Building</b> state to see patterns that are still forming.
+                </Empty>
+              ) : (
+                <div className="tablecard card">
+                  <div className="scroll">
+                    <table className="grid">
+                      <thead>
+                        <tr>
+                          {COLUMNS.map((c) => (
+                            <th
+                              key={c.key}
+                              className={c.left ? 'left' : ''}
+                              style={{ cursor: c.sort === false ? 'default' : 'pointer' }}
+                              onClick={() =>
+                                c.sort !== false &&
+                                setSort((s) => ({
+                                  key: c.key,
+                                  dir: s.key === c.key && s.dir === 'desc' ? 'asc' : 'desc',
+                                }))
+                              }
+                            >
+                              {c.label}
+                              {sort.key === c.key && <span className="arr">{sort.dir === 'asc' ? '↑' : '↓'}</span>}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {rows.map((r, i) => (
+                          <tr key={`${r.symbol}-${r.setup}-${i}`} onClick={() => setSelected(r)}>
+                            <td className="left">
+                              <span className="sym">{r.symbol}</span>
+                              <span className="co">{r.name}</span>
+                            </td>
+                            <td className="left">
+                              <SetupPill setup={r.setup} />
+                            </td>
+                            <td className="left">
+                              <StatePill state={r.state} />
+                            </td>
+                            <td>
+                              <Stars n={r.stars} source={r.starSource} expectedR={r.expectedR} />
+                            </td>
+                            <td className="mono">{fmt.money(r.price)}</td>
+                            <td className={`mono ${r.changePct > 0 ? 'pos' : r.changePct < 0 ? 'neg' : ''}`}>
+                              {fmt.pct(r.changePct)}
+                            </td>
+                            <td className="mono amber">{fmt.money(r.pivot)}</td>
+                            <td className={`mono ${r.distToPivotPct <= 0 ? 'pos' : ''}`}>
+                              {fmt.pct(r.distToPivotPct)}
+                            </td>
+                            <td className="mono neg">{fmt.money(r.stop)}</td>
+                            <td className="mono">{fmt.plain(r.riskPct)}%</td>
+                            <td className="mono">{r.rr ?? '—'}</td>
+                            <td className={`mono ${r.rsRank >= 85 ? 'pos' : r.rsRank < 50 ? 'muted' : ''}`}>
+                              {r.rsRank}
+                            </td>
+                            <td className={`mono ${r.adr >= 5 ? 'amber' : ''}`}>{fmt.plain(r.adr)}%</td>
+                            <td className="mono muted">{fmt.vol(r.dollarVol)}</td>
+                            <td className="mono muted">{fmt.pct(r.distHighPct, 0)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </>
+      )}
 
-      <footer className="footer">
-        <div className="container">
-          Data via Yahoo Finance · Educational use only · Not financial advice
-        </div>
-      </footer>
+      {selected && (
+        <SymbolPanel symbol={selected.symbol} row={selected} onClose={() => setSelected(null)} />
+      )}
 
       <style jsx>{`
-        /* ── Header ── */
-        .hdr {
-          height: var(--hh);
-          border-bottom: 1px solid var(--b1);
-          display: flex;
-          align-items: center;
-          position: sticky;
-          top: 0;
-          z-index: 100;
-          background: var(--hdr-bg);
-          backdrop-filter: blur(14px);
-          -webkit-backdrop-filter: blur(14px);
-        }
-        .hdr-inner {
-          display: flex;
-          justify-content: space-between;
-          align-items: center;
-          width: 100%;
-        }
-        .brand {
+        .summary {
           display: flex;
           align-items: center;
           gap: 9px;
+          font-size: 0.78rem;
+          margin-bottom: 12px;
+          flex-wrap: wrap;
         }
-        .brand-name {
-          font-size: 0.88rem;
-          font-weight: 650;
-          letter-spacing: -0.015em;
-          color: var(--fg);
+        .right {
+          margin-left: auto;
         }
-        .brand-tag {
-          font-size: 0.58rem;
-          font-weight: 700;
-          letter-spacing: 0.1em;
-          color: var(--accent);
-          background: var(--accent-dim);
-          border: 1px solid var(--accent-border);
-          border-radius: 3px;
-          padding: 1px 5px;
-        }
-
-        .exch-wrap {
-          display: flex;
-          align-items: center;
-          background: var(--s2);
-          border: 1px solid var(--b1);
-          border-radius: var(--radius);
+        .tablecard {
           overflow: hidden;
+        }
+        .scroll {
+          overflow-x: auto;
+          max-height: calc(100vh - 300px);
+          overflow-y: auto;
+        }
+        .arr {
           margin-left: 4px;
+          color: var(--accent);
         }
-        .exch-btn {
-          height: 24px;
-          padding: 0 10px;
-          background: transparent;
-          border: none;
-          color: var(--fg-3);
-          font-size: 0.68rem;
-          font-weight: 700;
-          font-family: inherit;
-          letter-spacing: 0.06em;
+        tbody tr {
           cursor: pointer;
-          transition: background 0.15s, color 0.15s;
         }
-        .exch-btn:hover:not(:disabled) { color: var(--fg); }
-        .exch-btn.active {
-          background: var(--accent);
-          color: #fff;
+        .sym {
+          font-family: var(--font-mono);
+          font-weight: 650;
+          letter-spacing: 0.02em;
         }
-        .exch-btn:disabled { opacity: 0.4; cursor: not-allowed; }
-
-        .hdr-right {
-          display: flex;
-          align-items: center;
-          gap: 12px;
-        }
-
-        /* Meta stats */
-        .meta {
-          display: flex;
-          align-items: center;
-          gap: 8px;
-          font-size: 0.72rem;
-          color: var(--fg-3);
-        }
-        .re-btn {
-          padding: 3px 10px;
-          background: transparent;
-          border: 1px solid var(--b1);
-          border-radius: 4px;
-          color: var(--fg-3);
-          font-size: 0.7rem;
-          font-family: inherit;
-          cursor: pointer;
-          transition: all 0.15s;
-        }
-        .re-btn:hover:not(:disabled) { color: var(--fg); border-color: var(--b2); }
-        .re-btn:disabled { opacity: 0.3; cursor: not-allowed; }
-
-        /* Theme toggle */
-        .theme-btn {
-          width: 32px;
-          height: 32px;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          background: var(--s2);
-          border: 1px solid var(--b1);
-          border-radius: var(--radius);
-          cursor: pointer;
+        .co {
+          display: block;
+          font-size: 0.69rem;
           color: var(--fg-2);
-          transition: all 0.15s;
-          flex-shrink: 0;
-        }
-        .theme-btn:hover {
-          background: var(--s3);
-          color: var(--fg);
-          border-color: var(--b2);
-        }
-
-        /* ── Body ── */
-        .body {
-          padding-top: 24px;
-          padding-bottom: 60px;
-          min-height: calc(100vh - var(--hh) - 40px);
-        }
-
-        /* ── Error ── */
-        .err-bar {
-          padding: 10px 14px;
-          margin-bottom: 16px;
-          background: var(--red-dim);
-          border: 1px solid rgba(240,82,79,0.3);
-          border-radius: var(--radius);
-          color: var(--red);
-          font-size: 0.82rem;
-        }
-
-        /* ── Tabs ── */
-        .tabs {
-          display: flex;
-          align-items: center;
-          gap: 0;
-          border-bottom: 1px solid var(--b1);
-          margin-bottom: 16px;
-        }
-        .tab-btn {
-          display: flex;
-          align-items: center;
-          gap: 7px;
-          padding: 9px 16px;
-          background: transparent;
-          border: none;
-          border-bottom: 2px solid transparent;
-          margin-bottom: -1px;
-          color: var(--fg-3);
-          font-size: 0.8rem;
-          font-weight: 500;
-          font-family: inherit;
-          cursor: pointer;
-          transition: color 0.15s;
+          max-width: 190px;
+          overflow: hidden;
+          text-overflow: ellipsis;
           white-space: nowrap;
         }
-        .tab-btn:hover { color: var(--fg-2); }
-        .tab-btn.on    { color: var(--fg); border-bottom-color: var(--accent); font-weight: 600; }
-        .badge {
-          font-size: 0.68rem;
-          padding: 1px 6px;
-          border-radius: 99px;
-          background: var(--s3);
-          color: var(--fg-3);
-          font-family: var(--font-mono);
-          font-variant-numeric: tabular-nums;
-          transition: all 0.2s;
-        }
-        .badge.lit {
-          background: var(--accent-dim);
-          color: var(--accent);
-        }
-        .formula-pill {
-          margin-left: auto;
-          font-size: 0.69rem;
-          font-family: var(--font-mono);
-          color: var(--fg-3);
-          padding: 3px 0 3px 12px;
-        }
+      `}</style>
+    </Shell>
+  );
+}
 
-        /* ── Splash ── */
-        .splash {
-          margin: 80px auto 0;
-          max-width: 480px;
-          text-align: center;
+function Dot() {
+  return <span style={{ color: 'var(--b2)' }}>·</span>;
+}
+
+function FilterBar({ filters, set, onScan, query, setQuery }) {
+  const [open, setOpen] = useState(false);
+
+  // Numeric fields report on commit (blur, Enter, or a stepper click), so a
+  // filter change re-scans once with a finished value instead of firing on the
+  // way from "150" to "1500000".
+  const commit = (patch) => {
+    set(patch);
+    onScan(patch);
+  };
+
+  return (
+    <div className="bar card">
+      <div className="row">
+        <TextField
+          label="Search"
+          value={query}
+          onChange={setQuery}
+          placeholder="ticker or name"
+          width={172}
+          icon={<SearchIcon />}
+        />
+
+        <Divider />
+
+        <StarPicker label="Min rating" value={filters.minStars} onChange={(v) => commit({ minStars: v })} />
+
+        <NumField
+          label="Min RS"
+          value={filters.minRS}
+          onCommit={(v) => commit({ minRS: v })}
+          min={0}
+          max={99}
+          step={5}
+          width={88}
+          hint="Relative strength rank across the whole universe, 1-99"
+        />
+        <NumField
+          label="Min ADR"
+          value={filters.minADR}
+          onCommit={(v) => commit({ minADR: v })}
+          min={0}
+          max={40}
+          step={0.5}
+          suffix="%"
+          width={94}
+          hint="Average daily range — the strongest single edge found in testing"
+        />
+        <NumField
+          label="Min $ vol"
+          value={filters.minDollarVolume}
+          onCommit={(v) => commit({ minDollarVolume: v })}
+          min={0}
+          step={500000}
+          prefix="$"
+          width={106}
+          format={compactNumber}
+          parse={parseCompact}
+          hint="Accepts shorthand: 1.5M, 750K"
+        />
+        <NumField
+          label="Max risk"
+          value={filters.maxRiskPct}
+          onCommit={(v) => commit({ maxRiskPct: v })}
+          min={1}
+          max={30}
+          step={1}
+          suffix="%"
+          width={92}
+          hint="Reject setups whose stop sits further than this below the trigger"
+        />
+
+        <Divider />
+
+        <Segmented
+          label="Stage"
+          multi
+          value={filters.states}
+          onChange={(v) => commit({ states: v })}
+          options={ALL_STATES.map((s) => STAGE_OPTION[s])}
+        />
+
+        <button className={`more ${open ? 'on' : ''}`} onClick={() => setOpen((o) => !o)}>
+          <span className={`caret ${open ? 'up' : ''}`}>
+            <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.4" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M6 9l6 6 6-6" />
+            </svg>
+          </span>
+          {open ? 'Less' : 'More'}
+        </button>
+      </div>
+
+      {open && (
+        <div className="row adv">
+          <Segmented
+            label="Setups"
+            multi
+            value={filters.setups}
+            onChange={(v) => commit({ setups: v })}
+            options={ALL_SETUPS.map((x) => ({ value: x, label: SETUP_LABEL[x] }))}
+          />
+
+          <Divider />
+
+          <SelectField
+            label="Exchange"
+            value={filters.exchange}
+            onChange={(v) => commit({ exchange: v })}
+            width={144}
+            options={[
+              { value: 'all', label: 'All exchanges' },
+              { value: 'nasdaq', label: 'Nasdaq' },
+              { value: 'nyse', label: 'NYSE' },
+              { value: 'amex', label: 'NYSE American' },
+            ]}
+          />
+
+          <NumField label="Price min" value={filters.minPrice} onCommit={(v) => commit({ minPrice: v })} min={0} prefix="$" width={92} />
+          <NumField
+            label="Price max"
+            value={filters.maxPrice}
+            onCommit={(v) => commit({ maxPrice: v })}
+            min={0}
+            prefix="$"
+            width={92}
+            placeholder="any"
+          />
+
+          <Toggle
+            label="Trend template"
+            checked={filters.requireTrendTemplate}
+            onChange={(v) => commit({ requireTrendTemplate: v })}
+            hint="Require all eight of Minervini's trend conditions"
+          />
+        </div>
+      )}
+
+      <style jsx>{`
+        .bar {
+          padding: 13px 15px;
+          margin-bottom: 14px;
         }
-        .splash-icon { display: inline-flex; margin-bottom: 20px; }
-        .splash h1 {
-          font-size: 1.3rem;
-          font-weight: 650;
-          letter-spacing: -0.02em;
-          color: var(--fg);
-          margin-bottom: 10px;
-        }
-        .splash p {
-          font-size: 0.82rem;
-          color: var(--fg-2);
-          line-height: 1.75;
-          margin-bottom: 28px;
-        }
-        .splash strong { color: var(--fg); font-weight: 600; }
-        .formula-box {
-          background: var(--s1);
-          border: 1px solid var(--b1);
-          border-radius: var(--radius);
-          padding: 16px 20px;
-          text-align: left;
+        .row {
           display: flex;
-          flex-direction: column;
-          gap: 12px;
+          align-items: flex-end;
+          gap: 11px;
+          flex-wrap: wrap;
         }
-
-        /* ── Footer ── */
-        .footer {
+        .adv {
+          margin-top: 13px;
+          padding-top: 13px;
           border-top: 1px solid var(--b1);
-          padding: 14px 0;
-          text-align: center;
-          font-size: 0.68rem;
+        }
+        .more {
+          display: flex;
+          align-items: center;
+          gap: 5px;
+          height: 32px;
+          padding: 0 12px;
+          background: none;
+          border: 1px solid transparent;
+          border-radius: 7px;
           color: var(--fg-3);
-          letter-spacing: 0.01em;
+          font-size: 0.76rem;
+          font-weight: 500;
+          cursor: pointer;
+          transition: color 0.14s, background 0.14s, border-color 0.14s;
+        }
+        .more:hover {
+          color: var(--fg);
+          background: var(--s2);
+          border-color: var(--b1);
+        }
+        .more.on {
+          color: var(--fg);
+          background: var(--s3);
+          border-color: var(--b1);
+        }
+        .caret {
+          display: flex;
+          transition: transform 0.18s;
+        }
+        .caret.up {
+          transform: rotate(180deg);
         }
       `}</style>
-    </>
-  );
-}
-
-/* ── Small helper components ── */
-
-function Stat({ label, value, accent }) {
-  return (
-    <span style={{ color: accent ? 'var(--accent)' : 'var(--fg-2)', fontWeight: accent ? 600 : 400 }}>
-      {value} <span style={{ color: 'var(--fg-3)', fontWeight: 400 }}>{label}</span>
-    </span>
-  );
-}
-
-function Sep() {
-  return <span style={{ color: 'var(--b2)', fontSize: '0.6rem' }}>|</span>;
-}
-
-function FormulaRow({ label, code }) {
-  return (
-    <div style={{ display: 'flex', alignItems: 'baseline', gap: 12 }}>
-      <span style={{
-        fontSize: '0.65rem', fontWeight: 700, textTransform: 'uppercase',
-        letterSpacing: '0.07em', color: 'var(--fg-3)', minWidth: 50,
-      }}>{label}</span>
-      <code style={{
-        fontSize: '0.78rem', fontFamily: 'var(--font-mono)', color: 'var(--fg-2)',
-      }}>{code}</code>
     </div>
   );
 }
 
-function SunIcon() {
+const STAGE_OPTION = {
+  TRIGGERED: { value: 'TRIGGERED', label: 'Breaking', tone: 'var(--green)', hint: 'Broke its trigger today' },
+  IMMINENT: { value: 'IMMINENT', label: 'Imminent', tone: 'var(--amber)', hint: 'Coiled just under the trigger' },
+  FORMING: { value: 'FORMING', label: 'Building', tone: 'var(--accent)', hint: 'Structure valid, price still away' },
+  EXTENDED: { value: 'EXTENDED', label: 'Extended', tone: 'var(--fg-2)', hint: 'Already ran past the trigger' },
+};
+
+/** Hairline between groups of controls, aligned to the input row. */
+function Divider() {
   return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <circle cx="12" cy="12" r="4"/>
-      <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
-    </svg>
+    <span className="d">
+      <style jsx>{`
+        .d {
+          width: 1px;
+          height: 22px;
+          margin: 0 3px 5px;
+          background: var(--b1);
+          flex-shrink: 0;
+        }
+      `}</style>
+    </span>
   );
 }
 
-function MoonIcon() {
+function Toggle({ label, checked, onChange, hint }) {
   return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
-    </svg>
+    <div className="f" title={hint}>
+      <span className="lbl">{label}</span>
+      <button
+        type="button"
+        className={`sw ${checked ? 'on' : ''}`}
+        onClick={() => onChange(!checked)}
+        role="switch"
+        aria-checked={checked}
+      >
+        <span className="knob" />
+        <span className="txt">{checked ? 'All 8' : 'Off'}</span>
+      </button>
+      <style jsx>{`
+        .f {
+          display: flex;
+          flex-direction: column;
+          gap: 5px;
+        }
+        .lbl {
+          font-size: 0.6rem;
+          font-weight: 700;
+          letter-spacing: 0.09em;
+          text-transform: uppercase;
+          color: var(--fg-3);
+          white-space: nowrap;
+        }
+        .sw {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          height: 32px;
+          padding: 0 12px 0 6px;
+          background: var(--s2);
+          border: 1px solid var(--b1);
+          border-radius: 7px;
+          cursor: pointer;
+          transition: border-color 0.14s;
+        }
+        .sw:hover {
+          border-color: var(--b2);
+        }
+        .knob {
+          position: relative;
+          width: 26px;
+          height: 15px;
+          border-radius: 99px;
+          background: var(--s4);
+          transition: background 0.16s;
+          flex-shrink: 0;
+        }
+        .knob::after {
+          content: '';
+          position: absolute;
+          top: 2px;
+          left: 2px;
+          width: 11px;
+          height: 11px;
+          border-radius: 50%;
+          background: var(--fg-3);
+          transition: transform 0.16s, background 0.16s;
+        }
+        .sw.on .knob {
+          background: var(--accent-dim);
+        }
+        .sw.on .knob::after {
+          transform: translateX(11px);
+          background: var(--accent);
+        }
+        .txt {
+          font-size: 0.74rem;
+          color: var(--fg-3);
+        }
+        .sw.on .txt {
+          color: var(--fg-2);
+        }
+      `}</style>
+    </div>
   );
+}
+
+function exportCSV(rows) {
+  const head = [
+    'Symbol', 'Name', 'Setup', 'State', 'Stars', 'Score', 'Price', 'Chg%', 'Trigger', 'ToTrigger%',
+    'Stop', 'Risk%', 'RR', 'Target3R', 'RS', 'ADR%', 'DollarVol', 'VsHigh%', 'Notes',
+  ];
+  const body = rows.map((r) =>
+    [
+      r.symbol,
+      `"${(r.name ?? '').replace(/"/g, '""')}"`,
+      r.setup,
+      r.state,
+      r.stars,
+      r.score,
+      r.price,
+      r.changePct,
+      r.pivot,
+      r.distToPivotPct,
+      r.stop,
+      r.riskPct,
+      r.rr ?? '',
+      r.target3R,
+      r.rsRank,
+      r.adr,
+      Math.round(r.dollarVol),
+      r.distHighPct,
+      `"${(r.notes ?? []).join('; ').replace(/"/g, '""')}"`,
+    ].join(','),
+  );
+  const blob = new Blob([[head.join(','), ...body].join('\n')], { type: 'text/csv' });
+  const a = Object.assign(document.createElement('a'), {
+    href: URL.createObjectURL(blob),
+    download: `setups_${new Date().toISOString().slice(0, 10)}.csv`,
+  });
+  a.click();
+  URL.revokeObjectURL(a.href);
 }

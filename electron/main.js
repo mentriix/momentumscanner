@@ -1,0 +1,383 @@
+/**
+ * Electron main process.
+ *
+ * Owns the window, a loopback static server for the exported Next.js UI, and
+ * the bridge to the core worker. It deliberately does no analysis itself — see
+ * worker.js for why.
+ *
+ * Dev:  MSCAN_DEV=1 electron .   (loads http://localhost:3000 from `next dev`)
+ * Prod: electron .               (serves ./out over 127.0.0.1)
+ */
+
+import { app, BrowserWindow, ipcMain, shell, dialog, Menu, screen } from 'electron';
+import { Worker } from 'node:worker_threads';
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { loadState, trackState } from './windowState.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.join(__dirname, '..');
+const isDev = process.env.MSCAN_DEV === '1';
+
+let mainWindow = null;
+let worker = null;
+let staticServer = null;
+let nextRequestId = 1;
+const pending = new Map();
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Worker bridge
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Where the bar store lives. Defaults to the OS app-data folder so a packaged
+ * install behaves like a normal desktop app; MSCAN_DATA_DIR overrides it, which
+ * is how the CLI and the app can be pointed at the same store.
+ */
+function dataRoot() {
+  return process.env.MSCAN_DATA_DIR || app.getPath('userData');
+}
+
+function startWorker() {
+  const dataRoot_ = dataRoot();
+  worker = new Worker(new URL('./worker.js', import.meta.url), {
+    workerData: { dataRoot: dataRoot_ },
+    resourceLimits: { maxOldGenerationSizeMb: 4096 },
+  });
+
+  worker.on('message', (msg) => {
+    if (msg.type === 'ready') return;
+    const entry = pending.get(msg.id);
+    if (!entry) return;
+
+    if (msg.type === 'progress') {
+      mainWindow?.webContents.send('job:progress', { id: msg.id, payload: msg.payload });
+      return;
+    }
+    pending.delete(msg.id);
+    if (msg.type === 'error') entry.reject(new Error(msg.message));
+    else entry.resolve(msg.payload);
+  });
+
+  worker.on('error', (err) => {
+    for (const { reject } of pending.values()) reject(err);
+    pending.clear();
+    dialog.showErrorBox('Engine error', `${err.message}\n\nThe analysis engine will restart.`);
+    startWorker();
+  });
+
+  worker.on('exit', (code) => {
+    if (code !== 0 && !app.isQuiting) startWorker();
+  });
+}
+
+function call(method, args) {
+  return new Promise((resolve, reject) => {
+    if (!worker) return reject(new Error('Engine not running'));
+    const id = nextRequestId++;
+    pending.set(id, { resolve, reject });
+    worker.postMessage({ id, method, args });
+  });
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Static server for the exported UI
+// ─────────────────────────────────────────────────────────────────────────────
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ico': 'image/x-icon',
+  '.map': 'application/json; charset=utf-8',
+};
+
+function serveStatic(root) {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      try {
+        const url = new URL(req.url, 'http://127.0.0.1');
+        let rel = decodeURIComponent(url.pathname);
+        if (rel.endsWith('/')) rel += 'index.html';
+
+        // Contain every request inside the export directory.
+        let file = path.join(root, rel);
+        if (!path.resolve(file).startsWith(path.resolve(root))) {
+          res.writeHead(403).end('Forbidden');
+          return;
+        }
+        if (!fs.existsSync(file) && fs.existsSync(`${file}.html`)) file = `${file}.html`;
+        if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+          const fallback = path.join(root, 'index.html');
+          if (fs.existsSync(fallback)) file = fallback;
+          else {
+            res.writeHead(404).end('Not found');
+            return;
+          }
+        }
+        res.writeHead(200, {
+          'Content-Type': MIME[path.extname(file).toLowerCase()] ?? 'application/octet-stream',
+          'Cache-Control': 'no-cache',
+        });
+        fs.createReadStream(file).pipe(res);
+      } catch (err) {
+        res.writeHead(500).end(err.message);
+      }
+    });
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      staticServer = server;
+      resolve(`http://127.0.0.1:${server.address().port}`);
+    });
+  });
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Window
+// ─────────────────────────────────────────────────────────────────────────────
+
+function setZoom(delta) {
+  const next = Math.max(-3, Math.min(3, mainWindow.webContents.getZoomLevel() + delta));
+  mainWindow.webContents.setZoomLevel(next);
+}
+
+/** Path to the window icon, or null when it has not been generated yet. */
+function windowIcon() {
+  const file = path.join(ROOT, 'build', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
+  return fs.existsSync(file) ? file : null;
+}
+
+/** Title-bar height, matched to the app header so the window buttons line up. */
+const TITLEBAR_H = 50;
+
+/** Overlay colours per theme. Kept in sync with --bg / --fg-2 in globals.css. */
+const OVERLAY = {
+  dark: { color: '#0b0c10', symbolColor: '#9aa3bd' },
+  light: { color: '#f4f5f9', symbolColor: '#59627a' },
+};
+
+async function createWindow() {
+  const isMac = process.platform === 'darwin';
+  const state = loadState(dataRoot(), screen);
+
+  mainWindow = new BrowserWindow({
+    width: state.width,
+    height: state.height,
+    ...(Number.isFinite(state.x) ? { x: state.x, y: state.y } : {}),
+    minWidth: 1080,
+    minHeight: 680,
+    backgroundColor: '#0b0c10',
+    show: false,
+    title: 'MBreakOut',
+    // Windows and Linux take the window icon from here; macOS uses the bundle
+    // icon electron-builder generates from build/icon.png.
+    ...(windowIcon() ? { icon: windowIcon() } : {}),
+    // The app's own header acts as the title bar. On Windows and Linux the
+    // overlay keeps real, OS-drawn minimise/maximise/close buttons — so the
+    // window still behaves like a window — while removing the separate title
+    // strip and the menu bar above it. macOS keeps its traffic lights, inset to
+    // sit on the header row.
+    titleBarStyle: isMac ? 'hiddenInset' : 'hidden',
+    ...(isMac
+      ? { trafficLightPosition: { x: 16, y: (TITLEBAR_H - 16) / 2 } }
+      : { titleBarOverlay: { ...OVERLAY.dark, height: TITLEBAR_H } }),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+
+  mainWindow.once('ready-to-show', () => {
+    // Maximise while still hidden, then show: no flash of a small window, and
+    // unlike maximising at construction time the state actually sticks —
+    // Windows discards it on a window that has never been shown.
+    if (state.maximized) mainWindow.maximize();
+    mainWindow.show();
+
+    // Only start recording geometry once the window has settled. Attaching
+    // earlier captures the transient startup size and writes it back as though
+    // the user had chosen it, which then suppresses the maximise next launch.
+    setTimeout(() => {
+      if (!mainWindow.isDestroyed()) trackState(mainWindow, dataRoot());
+    }, 600);
+  });
+
+  // Without an application menu the standard accelerators would disappear with
+  // it, so they are bound directly to the window instead.
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return;
+    const mod = process.platform === 'darwin' ? input.meta : input.control;
+    const key = (input.key || '').toLowerCase();
+
+    const act = () => {
+      if (key === 'f12' || (mod && input.shift && key === 'i')) return () => mainWindow.webContents.toggleDevTools();
+      if (mod && key === 'r') return () => (input.shift ? mainWindow.webContents.reloadIgnoringCache() : mainWindow.webContents.reload());
+      if (mod && (key === '=' || key === '+')) return () => setZoom(0.5);
+      if (mod && key === '-') return () => setZoom(-0.5);
+      if (mod && key === '0') return () => mainWindow.webContents.setZoomLevel(0);
+      if (mod && key === 'q') return () => app.quit();
+      if (mod && key === 'w') return () => mainWindow.close();
+      return null;
+    };
+
+    const run = act();
+    if (run) {
+      event.preventDefault();
+      run();
+    }
+  });
+
+  // External links open in the real browser, never inside the app shell.
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+
+  let url;
+  if (isDev) {
+    url = 'http://localhost:3000';
+  } else {
+    const out = path.join(ROOT, 'out');
+    if (!fs.existsSync(out)) {
+      dialog.showErrorBox(
+        'UI not built',
+        'The exported interface is missing.\n\nRun `npm run build` once, then start the app again — or use `npm run app:dev` for live reloading.',
+      );
+      app.quit();
+      return;
+    }
+    url = await serveStatic(out);
+  }
+
+  await mainWindow.loadURL(url);
+  if (isDev) mainWindow.webContents.openDevTools({ mode: 'detach' });
+}
+
+/**
+ * No application menu.
+ *
+ * A File/View/Help strip above the app's own header is the clearest visual tell
+ * that a window is a wrapper around a web page. Everything it held is still
+ * reachable: "Open data folder" is a button on the Data screen, the version
+ * shows in the footer, and the standard accelerators are bound to the window in
+ * createWindow().
+ *
+ * On macOS a null menu also removes the system-wide Edit menu, so that platform
+ * keeps a minimal one — copy/paste in text fields depends on it.
+ */
+function buildMenu() {
+  if (process.platform !== 'darwin') {
+    Menu.setApplicationMenu(null);
+    return;
+  }
+
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([
+      {
+        label: app.getName(),
+        submenu: [
+          {
+            label: 'About MBreakOut',
+            click: () =>
+              dialog.showMessageBox(mainWindow, {
+                type: 'info',
+                title: 'MBreakOut',
+                message: `MBreakOut ${app.getVersion()}`,
+                detail:
+                  'Momentum breakout scanner: pattern detection, star-rated setups and\n' +
+                  'walk-forward backtesting on a local market-data store.\n\n' +
+                  'Educational tool. Nothing here is financial advice, and backtested\n' +
+                  'results are not a forecast.',
+              }),
+          },
+          { type: 'separator' },
+          { role: 'hide' },
+          { role: 'hideOthers' },
+          { type: 'separator' },
+          { role: 'quit' },
+        ],
+      },
+      { role: 'editMenu' },
+      { role: 'windowMenu' },
+    ]),
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// IPC
+// ─────────────────────────────────────────────────────────────────────────────
+
+ipcMain.handle('core:call', async (_evt, method, args) => {
+  try {
+    const data = await call(method, args);
+    return { ok: true, data };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
+ipcMain.handle('app:info', () => ({
+  version: app.getVersion(),
+  dataDir: dataRoot(),
+  platform: process.platform,
+  dev: isDev,
+  // The renderer reserves room for the window buttons and marks the header as a
+  // drag region only when the app is actually hosting the title bar.
+  titleBarHeight: TITLEBAR_H,
+  windowControls: process.platform === 'darwin' ? 'left' : 'right',
+}));
+
+/** Repaint the OS-drawn window buttons when the app theme changes. */
+ipcMain.handle('app:theme', (_evt, theme) => {
+  const o = OVERLAY[theme === 'light' ? 'light' : 'dark'];
+  if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.setTitleBarOverlay === 'function') {
+    try {
+      mainWindow.setTitleBarOverlay({ ...o, height: TITLEBAR_H });
+    } catch {
+      /* platform without an overlay (macOS) — nothing to repaint */
+    }
+  }
+  mainWindow?.setBackgroundColor(o.color);
+});
+
+ipcMain.handle('app:openDataDir', () => shell.openPath(dataRoot()));
+ipcMain.handle('app:openExternal', (_evt, url) => {
+  if (/^https?:\/\//.test(String(url))) shell.openExternal(String(url));
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+
+// Windows groups taskbar buttons and picks the icon by AppUserModelID; without
+// this an unpackaged run shows up as "Electron" with the default icon.
+app.setName('MBreakOut');
+app.setAppUserModelId('com.mbreakout.app');
+
+app.whenReady().then(async () => {
+  startWorker();
+  buildMenu();
+  await createWindow();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});
+
+app.on('before-quit', () => {
+  app.isQuiting = true;
+  worker?.terminate();
+  staticServer?.close();
+});
