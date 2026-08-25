@@ -14,22 +14,33 @@
  *   wheel on price axis  zoom price around the centre
  *   double-click         reset — on an axis it resets only that axis
  *
- * The window is expressed as a global bar index `from` plus a `span`, rather
- * than a slice, so it can run past the last bar. That right-hand margin is what
- * lets you scroll the most recent candles away from the edge of the pane.
+ * The window is a global bar index `from` plus a `span` rather than a slice, so
+ * it can run past the last bar. That right-hand margin is what lets you scroll
+ * the most recent candles away from the edge of the pane.
  *
- * Prices use a log scale: a 10% move looks the same at $8 and at $800.
+ * Two layout rules keep it from feeling like a widget bolted onto a page:
+ *
+ *   The readout is an overlay pinned inside the plot, not a row underneath it.
+ *   A row that appears on hover reflows everything below it, so the panel grew
+ *   and shrank as the pointer crossed the chart. It now occupies the same space
+ *   whether or not you are hovering, showing the last bar when you are not.
+ *
+ *   Setup levels are tagged on the price axis rather than filled as wide bands.
+ *   A full-width tinted rectangle does not move when you pan sideways, so the
+ *   candles appeared to float over a fixed backdrop. Anchoring the levels to the
+ *   axis makes them read as part of the scale, which is what they are.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { loadPrefs, savePrefs } from '../ui/prefs';
+import { loadPrefs, savePrefs, initPrefs } from '../ui/prefs';
 
-const PAD = { top: 14, right: 62, bottom: 30, left: 10 };
-const VOL_FRAC = 0.19;
+const PAD = { top: 12, right: 66, bottom: 26, left: 10 };
+const VOL_FRAC = 0.18;
 const WIDTH = 1000;
 const MIN_BARS = 15;
-const MIN_ON_SCREEN = 12; // keep at least this many real bars in view when panning
-const DEFAULT_MARGIN = 3; // empty slots left at the right edge, terminal-style
+const MIN_ON_SCREEN = 12;
+const DEFAULT_MARGIN = 3;
+const READOUT_H = 34; // reserved strip inside the plot for the values overlay
 
 const RANGES = [
   { label: '3M', bars: 65 },
@@ -39,40 +50,47 @@ const RANGES = [
 ];
 const DEFAULT_RANGE = '3M';
 
-/** Colours live in CSS so the 200-day line can darken in the light theme. */
 const MA_LINES = [
-  { key: 'ma10', label: '10', color: 'var(--ma10)', w: 1.5 },
-  { key: 'ma20', label: '20', color: 'var(--ma20)', w: 1.5 },
-  { key: 'ma50', label: '50', color: 'var(--ma50)', w: 1.5 },
-  { key: 'ma200', label: '200', color: 'var(--ma200)', w: 1.6 },
+  { key: 'ma10', label: '10', color: 'var(--ma10)', w: 1.7 },
+  { key: 'ma20', label: '20', color: 'var(--ma20)', w: 1.7 },
+  { key: 'ma50', label: '50', color: 'var(--ma50)', w: 1.7 },
+  { key: 'ma200', label: '200', color: 'var(--ma200)', w: 1.9 },
 ];
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+const fmtVol = (v) => (v >= 1e9 ? `${(v / 1e9).toFixed(2)}B` : v >= 1e6 ? `${(v / 1e6).toFixed(1)}M` : `${(v / 1e3).toFixed(0)}K`);
+const fmtPx = (v) => (v >= 1000 ? v.toFixed(0) : v >= 100 ? v.toFixed(1) : v.toFixed(2));
 
-export default function Chart({ candles = [], overlays = {}, height = 340, showVolume = true }) {
-  const [hover, setHover] = useState(null);
+export default function Chart({ candles = [], overlays = {}, height = 380, showVolume = true, symbol = '' }) {
+  const [cursor, setCursor] = useState(null); // { bar, y } while the pointer is over the plot
   const [hidden, setHidden] = useState(() => new Set());
   const [range, setRange] = useState(DEFAULT_RANGE);
-  const [timeView, setTimeView] = useState(null); // { from, span }; null follows `range`
-  const [priceView, setPriceView] = useState(null); // { logLo, logHi }; null auto-fits
-  const [mode, setMode] = useState(null); // active drag: 'pan' | 'price' | 'time'
+  const [timeView, setTimeView] = useState(null);
+  const [priceView, setPriceView] = useState(null);
+  const [mode, setMode] = useState(null);
   const svgRef = useRef(null);
   const drag = useRef(null);
 
   const total = candles.length;
 
   useEffect(() => {
-    const saved = loadPrefs('chart', { range: DEFAULT_RANGE, hidden: [] });
-    if (RANGES.some((r) => r.label === saved.range)) setRange(saved.range);
-    if (Array.isArray(saved.hidden)) setHidden(new Set(saved.hidden));
+    let alive = true;
+    initPrefs().then(() => {
+      if (!alive) return;
+      const saved = loadPrefs('chart', { range: DEFAULT_RANGE, hidden: [] });
+      if (RANGES.some((r) => r.label === saved.range)) setRange(saved.range);
+      if (Array.isArray(saved.hidden)) setHidden(new Set(saved.hidden));
+    });
+    return () => {
+      alive = false;
+    };
   }, []);
 
-  // A new symbol drops manual zoom and scale, but keeps the chosen range.
   useEffect(() => {
     setTimeView(null);
     setPriceView(null);
-    setHover(null);
+    setCursor(null);
   }, [candles]);
 
   const rangeBars = RANGES.find((r) => r.label === range)?.bars ?? Infinity;
@@ -98,12 +116,9 @@ export default function Chart({ candles = [], overlays = {}, height = 340, showV
     persist(label, hidden);
   };
 
-  /** Bars actually present in the window, with their global index. */
   const visible = useMemo(() => {
     const out = [];
-    for (let i = Math.max(0, Math.floor(from)); i < Math.min(total, Math.ceil(to)); i++) {
-      out.push({ i, c: candles[i] });
-    }
+    for (let i = Math.max(0, Math.floor(from)); i < Math.min(total, Math.ceil(to)); i++) out.push({ i, c: candles[i] });
     return out;
   }, [candles, from, to, total]);
 
@@ -111,10 +126,9 @@ export default function Chart({ candles = [], overlays = {}, height = 340, showV
     if (!visible.length) return null;
 
     const volH = showVolume ? (height - PAD.top - PAD.bottom) * VOL_FRAC : 0;
-    const priceH = height - PAD.top - PAD.bottom - volH - (showVolume ? 10 : 0);
+    const priceTop = PAD.top + READOUT_H;
+    const priceH = height - priceTop - PAD.bottom - volH - (showVolume ? 8 : 0);
 
-    // Auto-fit range from the bars on screen, plus the setup levels — those must
-    // stay visible because they are the reason the chart is open.
     let lo = Infinity;
     let hi = -Infinity;
     for (const { c } of visible) {
@@ -137,23 +151,23 @@ export default function Chart({ candles = [], overlays = {}, height = 340, showV
     }
     if (!(lo > 0)) lo = Math.max(0.01, hi * 0.5);
 
-    const autoLo = Math.log(lo * 0.98);
-    const autoHi = Math.log(hi * 1.02);
+    const autoLo = Math.log(lo * 0.985);
+    const autoHi = Math.log(hi * 1.015);
     const logLo = priceView ? priceView.logLo : autoLo;
     const logHi = priceView ? priceView.logHi : autoHi;
     const logRange = logHi - logLo || 1;
 
     const innerW = WIDTH - PAD.left - PAD.right;
     const step = innerW / span;
-    const bw = Math.max(1.5, Math.min(16, step * 0.7));
+    const bw = Math.max(1.5, Math.min(16, step * 0.68));
 
-    const y = (p) => PAD.top + priceH - ((Math.log(Math.max(p, 1e-9)) - logLo) / logRange) * priceH;
-    const priceAt = (yy) => Math.exp(logLo + ((PAD.top + priceH - yy) / priceH) * logRange);
+    const y = (p) => priceTop + priceH - ((Math.log(Math.max(p, 1e-9)) - logLo) / logRange) * priceH;
+    const priceAt = (yy) => Math.exp(logLo + ((priceTop + priceH - yy) / priceH) * logRange);
     const x = (globalIdx) => PAD.left + step * (globalIdx - from + 0.5);
 
     let maxVol = 0;
     for (const { c } of visible) if (c.v > maxVol) maxVol = c.v;
-    const volTop = PAD.top + priceH + 10;
+    const volTop = priceTop + priceH + 8;
     const vy = (vol) => volTop + volH - (maxVol > 0 ? (vol / maxVol) * volH : 0);
 
     const ticks = [];
@@ -168,23 +182,21 @@ export default function Chart({ candles = [], overlays = {}, height = 340, showV
       const month = c.d.slice(0, 7);
       if (month !== lastMonth) {
         const [yy, mm] = c.d.split('-');
-        const showYear = mm === '01' || dateTicks.length === 0;
-        dateTicks.push({ i, label: showYear ? `${MONTHS[+mm - 1]} ${yy.slice(2)}` : MONTHS[+mm - 1] });
+        dateTicks.push({ i, label: mm === '01' || dateTicks.length === 0 ? `${MONTHS[+mm - 1]} ${yy.slice(2)}` : MONTHS[+mm - 1] });
         lastMonth = month;
       }
     }
 
-    return { priceH, volH, volTop, x, y, priceAt, vy, step, bw, ticks, dateTicks, logLo, logHi, autoLo, autoHi };
+    return { priceTop, priceH, volH, volTop, x, y, priceAt, vy, step, bw, ticks, dateTicks, logLo, logHi };
   }, [visible, overlays, height, showVolume, hidden, priceView, span, from]);
 
-  /** Where in the chart a client point falls: the plot, or one of the axes. */
   const zoneAt = useCallback(
     (clientX, clientY) => {
       const el = svgRef.current;
       if (!el) return null;
-      const rect = el.getBoundingClientRect();
-      const vx = ((clientX - rect.left) / rect.width) * WIDTH;
-      const vy = ((clientY - rect.top) / rect.height) * height;
+      const r = el.getBoundingClientRect();
+      const vx = ((clientX - r.left) / r.width) * WIDTH;
+      const vy = ((clientY - r.top) / r.height) * height;
       if (vx > WIDTH - PAD.right) return 'price';
       if (vy > height - PAD.bottom) return 'time';
       return 'plot';
@@ -192,85 +204,67 @@ export default function Chart({ candles = [], overlays = {}, height = 340, showV
     [height],
   );
 
-  // Wheel: time zoom over the plot, price zoom over the price axis.
   useEffect(() => {
     const el = svgRef.current;
     if (!el || !geom) return undefined;
-
     const onWheel = (e) => {
       e.preventDefault();
-      const rect = el.getBoundingClientRect();
-      const zone = zoneAt(e.clientX, e.clientY);
+      const r = el.getBoundingClientRect();
       const factor = e.deltaY > 0 ? 1.18 : 1 / 1.18;
 
-      if (zone === 'price') {
+      if (zoneAt(e.clientX, e.clientY) === 'price') {
         const mid = (geom.logLo + geom.logHi) / 2;
         const half = ((geom.logHi - geom.logLo) / 2) * factor;
         setPriceView({ logLo: mid - half, logHi: mid + half });
         return;
       }
-
       const innerW = WIDTH - PAD.left - PAD.right;
-      const vx = ((e.clientX - rect.left) / rect.width) * WIDTH;
+      const vx = ((e.clientX - r.left) / r.width) * WIDTH;
       const rel = clamp((vx - PAD.left) / innerW, 0, 1);
       const nextSpan = clamp(Math.round(span * factor), MIN_BARS, Math.max(total, MIN_BARS));
       if (nextSpan === span) return;
-      const anchor = from + rel * span; // pin the bar under the cursor
+      const anchor = from + rel * span;
       setTimeView({ from: Math.round(anchor - rel * nextSpan), span: nextSpan });
     };
-
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
   }, [geom, span, from, total, zoneAt]);
 
-  // Drag: pan the plot, or scale whichever axis was grabbed.
   useEffect(() => {
     if (!mode) return undefined;
-
     const onMove = (e) => {
       const d = drag.current;
       const el = svgRef.current;
       if (!d || !el || !geom) return;
-      const rect = el.getBoundingClientRect();
-      const pxPerBar = (rect.width / WIDTH) * ((WIDTH - PAD.left - PAD.right) / d.span);
-      const plotPx = (rect.height / height) * geom.priceH;
+      const r = el.getBoundingClientRect();
+      const pxPerBar = (r.width / WIDTH) * ((WIDTH - PAD.left - PAD.right) / d.span);
+      const plotPx = (r.height / height) * geom.priceH;
 
       if (d.mode === 'time') {
-        // Dragging left compresses (more bars), right expands.
-        const k = 1 + (d.startX - e.clientX) / Math.max(120, rect.width * 0.35);
+        const k = 1 + (d.startX - e.clientX) / Math.max(120, r.width * 0.35);
         const nextSpan = clamp(Math.round(d.span * k), MIN_BARS, Math.max(total, MIN_BARS));
         setTimeView({ from: d.rightEdge - nextSpan, span: nextSpan });
         return;
       }
-
       if (d.mode === 'price') {
-        // Dragging down compresses the price scale, up expands it.
-        const k = 1 + (e.clientY - d.startY) / Math.max(120, plotPx * 0.9);
-        const factor = clamp(k, 0.2, 5);
+        const k = clamp(1 + (e.clientY - d.startY) / Math.max(120, plotPx * 0.9), 0.2, 5);
         const mid = (d.logLo + d.logHi) / 2;
-        const half = ((d.logHi - d.logLo) / 2) * factor;
+        const half = ((d.logHi - d.logLo) / 2) * k;
         setPriceView({ logLo: mid - half, logHi: mid + half });
         return;
       }
-
-      // Plain pan. Horizontal always; vertical only once the pointer has
-      // travelled enough to be deliberate, so a normal sideways drag does not
-      // knock the price scale out of auto-fit by accident.
       const shiftBars = Math.round((d.startX - e.clientX) / pxPerBar);
       setTimeView({ from: clamp(d.from + shiftBars, -Math.floor(d.span * 0.5), total - MIN_ON_SCREEN), span: d.span });
-
       const dy = e.clientY - d.startY;
       if (Math.abs(dy) > 4) {
         const dLog = (dy / plotPx) * (d.logHi - d.logLo);
         setPriceView({ logLo: d.logLo + dLog, logHi: d.logHi + dLog });
       }
     };
-
     const onUp = () => {
       drag.current = null;
       setMode(null);
     };
-
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
     return () => {
@@ -295,125 +289,158 @@ export default function Chart({ candles = [], overlays = {}, height = 340, showV
     setMode(dragMode);
   };
 
-  const barAt = useCallback(
-    (clientX) => {
+  const trackCursor = useCallback(
+    (e) => {
       const el = svgRef.current;
-      if (!el) return null;
-      const rect = el.getBoundingClientRect();
+      if (!el) return;
+      const r = el.getBoundingClientRect();
       const innerW = WIDTH - PAD.left - PAD.right;
-      const vx = ((clientX - rect.left) / rect.width) * WIDTH;
-      return Math.floor(from + ((vx - PAD.left) / innerW) * span);
+      const vx = ((e.clientX - r.left) / r.width) * WIDTH;
+      const vy = ((e.clientY - r.top) / r.height) * height;
+      const bar = Math.floor(from + ((vx - PAD.left) / innerW) * span);
+      setCursor({ bar: bar >= 0 && bar < total ? bar : null, y: vy });
     },
-    [from, span],
+    [from, span, total, height],
   );
 
   if (!geom) return <div className="empty">No price data</div>;
 
-  const { x, y, vy, bw, ticks, dateTicks, priceH, volTop, volH } = geom;
+  const { x, y, priceAt, vy, bw, ticks, dateTicks, priceTop, priceH, volTop, volH } = geom;
+  const plotR = WIDTH - PAD.right;
+  const plotBottom = priceTop + priceH;
+
   const lastReal = candles[total - 1];
   const prevReal = total > 1 ? candles[total - 2] : lastReal;
   const lastUp = lastReal.c >= prevReal.c;
+
+  // The readout shows the hovered bar, or the latest one when idle — so the
+  // strip is never empty and never changes size.
+  const shownIdx = cursor?.bar != null ? cursor.bar : total - 1;
+  const shown = candles[shownIdx];
+  const shownPrev = shownIdx > 0 ? candles[shownIdx - 1] : shown;
+  const shownChg = shownPrev.c > 0 ? ((shown.c - shownPrev.c) / shownPrev.c) * 100 : 0;
+  const live = cursor?.bar != null;
+
   const customTime = timeView !== null;
   const customPrice = priceView !== null;
-  const plotR = WIDTH - PAD.right;
-  const plotBottom = PAD.top + priceH;
 
-  const linePoints = (key) => {
-    const pts = [];
+  /**
+   * Moving averages as one or more segments.
+   *
+   * A single polyline through every point draws near-vertical streaks wherever
+   * the average sits far outside the visible range — the clip turns them into
+   * spaghetti down the left edge. Points beyond a generous margin are treated
+   * as a break instead, so the line simply stops and resumes.
+   */
+  const maSegments = (key) => {
+    const margin = (geom.logHi - geom.logLo) * 0.5;
+    const lo = Math.exp(geom.logLo - margin);
+    const hi = Math.exp(geom.logHi + margin);
+    const segs = [];
+    let cur = [];
     for (const { i, c } of visible) {
       const v = c[key];
-      if (Number.isFinite(v) && v > 0) pts.push(`${x(i).toFixed(1)},${y(v).toFixed(1)}`);
+      if (Number.isFinite(v) && v > 0 && v >= lo && v <= hi) {
+        cur.push(`${x(i).toFixed(1)},${y(v).toFixed(1)}`);
+      } else if (cur.length) {
+        if (cur.length > 1) segs.push(cur.join(' '));
+        cur = [];
+      }
     }
-    return pts.length > 1 ? pts.join(' ') : null;
+    if (cur.length > 1) segs.push(cur.join(' '));
+    return segs;
   };
-
-  const hc = hover != null && hover >= 0 && hover < total ? candles[hover] : null;
 
   const pivot = Number(overlays.pivot);
   const stop = Number(overlays.stop);
-  const hasZones = Number.isFinite(pivot) && Number.isFinite(stop) && pivot > stop;
-  const target = hasZones ? pivot + (pivot - stop) * 2 : null;
-  const clampY = (v) => clamp(v, PAD.top, plotBottom);
+  const hasZone = Number.isFinite(pivot) && Number.isFinite(stop) && pivot > stop;
+  const target = hasZone ? pivot + (pivot - stop) * 2 : null;
+
+  /** Levels tagged on the price axis, so they read as part of the scale. */
+  const levels = [
+    hasZone && { key: 'pivot', price: pivot, color: 'var(--amber)', label: 'buy' },
+    hasZone && { key: 'stop', price: stop, color: 'var(--red)', label: 'stop' },
+    hasZone && { key: 'target', price: target, color: 'var(--green)', label: '2R' },
+  ].filter(Boolean);
+
+  const inView = (p) => y(p) > priceTop - 1 && y(p) < plotBottom + 1;
+  const cursorPrice = cursor && cursor.y > priceTop && cursor.y < plotBottom ? priceAt(cursor.y) : null;
 
   return (
     <div className="wrap">
-      <svg
-        ref={svgRef}
-        viewBox={`0 0 ${WIDTH} ${height}`}
-        preserveAspectRatio="none"
-        className={mode ? `drag-${mode}` : ''}
-        onMouseLeave={() => setHover(null)}
-        onMouseMove={(e) => {
-          if (mode) return;
-          const i = barAt(e.clientX);
-          setHover(i != null && i >= 0 && i < total ? i : null);
-        }}
-      >
-        <defs>
-          <linearGradient id="plotbg" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0" stopColor="var(--s2)" stopOpacity="0.55" />
-            <stop offset="1" stopColor="var(--s1)" stopOpacity="0.15" />
-          </linearGradient>
-          <clipPath id="plotclip">
-            <rect x={PAD.left} y={PAD.top} width={plotR - PAD.left} height={priceH} />
-          </clipPath>
-          <clipPath id="volclip">
-            <rect x={PAD.left} y={volTop} width={plotR - PAD.left} height={volH} />
-          </clipPath>
-        </defs>
+      <div className="plot">
+        <svg
+          ref={svgRef}
+          viewBox={`0 0 ${WIDTH} ${height}`}
+          preserveAspectRatio="none"
+          className={mode ? `drag-${mode}` : ''}
+          onMouseLeave={() => setCursor(null)}
+          onMouseMove={(e) => {
+            if (!mode) trackCursor(e);
+          }}
+        >
+          <defs>
+            <linearGradient id="pricepane" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stopColor="var(--s2)" stopOpacity="0.32" />
+              <stop offset="1" stopColor="var(--s2)" stopOpacity="0.08" />
+            </linearGradient>
+            <clipPath id="plotclip">
+              <rect x={PAD.left} y={priceTop} width={plotR - PAD.left} height={priceH} />
+            </clipPath>
+            <clipPath id="volclip">
+              <rect x={PAD.left} y={volTop} width={plotR - PAD.left} height={volH} />
+            </clipPath>
+            {/* Fades out toward the left so the risk band has no hard vertical
+                edge to sit still against while the candles slide past it. */}
+            <linearGradient id="zonefade" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0" stopColor="var(--red)" stopOpacity="0" />
+              <stop offset="0.45" stopColor="var(--red)" stopOpacity="0.05" />
+              <stop offset="1" stopColor="var(--red)" stopOpacity="0.09" />
+            </linearGradient>
+          </defs>
 
-        <rect x={PAD.left} y={PAD.top} width={plotR - PAD.left} height={priceH} fill="url(#plotbg)" />
+          <rect x={PAD.left} y={priceTop} width={plotR - PAD.left} height={priceH} fill="url(#pricepane)" rx="2" />
+          {showVolume && (
+            <rect x={PAD.left} y={volTop} width={plotR - PAD.left} height={volH} fill="var(--s2)" opacity="0.22" rx="2" />
+          )}
 
-        {/* Reward above the trigger, risk below it — the trade in two colours. */}
-        {hasZones && (
-          <>
+          {hasZone && inView(pivot) && (
             <rect
               x={PAD.left}
-              y={clampY(y(target))}
+              y={clamp(y(pivot), priceTop, plotBottom)}
               width={plotR - PAD.left}
-              height={Math.max(0, clampY(y(pivot)) - clampY(y(target)))}
-              fill="var(--green)"
-              opacity="0.07"
+              height={Math.max(0, clamp(y(stop), priceTop, plotBottom) - clamp(y(pivot), priceTop, plotBottom))}
+              fill="url(#zonefade)"
             />
-            <rect
-              x={PAD.left}
-              y={clampY(y(pivot))}
-              width={plotR - PAD.left}
-              height={Math.max(0, clampY(y(stop)) - clampY(y(pivot)))}
-              fill="var(--red)"
-              opacity="0.09"
-            />
-          </>
-        )}
+          )}
 
-        {ticks.map((t, k) => (
-          <g key={k}>
-            <line x1={PAD.left} x2={plotR} y1={t.y} y2={t.y} stroke="var(--b1)" strokeWidth="0.6" opacity="0.8" />
-            <text x={plotR + 6} y={t.y + 3.2} fontSize="9.5" fill="var(--fg-3)" fontFamily="var(--font-mono)">
-              {t.p >= 100 ? t.p.toFixed(0) : t.p.toFixed(2)}
-            </text>
-          </g>
-        ))}
+          {ticks.map((t, k) => (
+            <g key={k}>
+              <line x1={PAD.left} x2={plotR} y1={t.y} y2={t.y} stroke="var(--b1)" strokeWidth="0.5" opacity="0.7" />
+              <text x={plotR + 7} y={t.y + 3.2} fontSize="9.5" fill="var(--fg-3)" fontFamily="var(--font-mono)">
+                {fmtPx(t.p)}
+              </text>
+            </g>
+          ))}
 
-        {dateTicks.map((t) => (
-          <g key={t.i}>
-            <line
-              x1={x(t.i) - geom.step / 2}
-              x2={x(t.i) - geom.step / 2}
-              y1={PAD.top}
-              y2={volTop + volH}
-              stroke="var(--b1)"
-              strokeWidth="0.6"
-              opacity="0.55"
-            />
-            <text x={x(t.i) - geom.step / 2 + 4} y={height - 10} fontSize="9.5" fill="var(--fg-3)" fontFamily="var(--font-mono)">
-              {t.label}
-            </text>
-          </g>
-        ))}
+          {dateTicks.map((t) => (
+            <g key={t.i}>
+              <line
+                x1={x(t.i) - geom.step / 2}
+                x2={x(t.i) - geom.step / 2}
+                y1={priceTop}
+                y2={volTop + volH}
+                stroke="var(--b1)"
+                strokeWidth="0.5"
+                opacity="0.5"
+              />
+              <text x={x(t.i) - geom.step / 2 + 4} y={height - 9} fontSize="9.5" fill="var(--fg-3)" fontFamily="var(--font-mono)">
+                {t.label}
+              </text>
+            </g>
+          ))}
 
-        {showVolume && (
-          <>
+          {showVolume && (
             <g clipPath="url(#volclip)">
               {visible.map(({ i, c }) => (
                 <rect
@@ -422,135 +449,168 @@ export default function Chart({ candles = [], overlays = {}, height = 340, showV
                   y={vy(c.v)}
                   width={bw}
                   height={Math.max(0.6, volTop + volH - vy(c.v))}
-                  fill={c.c >= c.o ? 'var(--green)' : 'var(--red)'}
-                  opacity="0.45"
+                  fill={c.c >= c.o ? 'var(--c-up)' : 'var(--c-down)'}
+                  opacity={live && i === shownIdx ? 1 : 0.62}
                 />
               ))}
             </g>
-            <line x1={PAD.left} x2={plotR} y1={volTop + volH} y2={volTop + volH} stroke="var(--b1)" strokeWidth="0.7" />
-          </>
-        )}
+          )}
 
-        {/* Everything price-scaled is clipped, so panning cannot spill candles
-            or moving averages over the axes and the header. */}
-        <g clipPath="url(#plotclip)">
-          {MA_LINES.map((m) => {
-            if (hidden.has(m.key)) return null;
-            const pts = linePoints(m.key);
-            return pts ? (
-              <polyline key={m.key} points={pts} fill="none" stroke={m.color} strokeWidth={m.w} strokeLinejoin="round" opacity="0.95" />
-            ) : null;
-          })}
+          <g clipPath="url(#plotclip)">
+            {MA_LINES.map((m) =>
+              hidden.has(m.key)
+                ? null
+                : maSegments(m.key).map((pts, k) => (
+                    <polyline
+                      key={`${m.key}-${k}`}
+                      points={pts}
+                      fill="none"
+                      stroke={m.color}
+                      strokeWidth={m.w}
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                    />
+                  )),
+            )}
 
-          {visible.map(({ i, c }) => {
-            const up = c.c >= c.o;
-            const col = up ? 'var(--green)' : 'var(--red)';
-            const yo = y(c.o);
-            const yc = y(c.c);
-            const top = Math.min(yo, yc);
-            const h = Math.max(1, Math.abs(yc - yo));
-            return (
-              <g key={i}>
-                <line x1={x(i)} x2={x(i)} y1={y(c.h)} y2={y(c.l)} stroke={col} strokeWidth={Math.max(0.9, bw * 0.18)} />
-                <rect x={x(i) - bw / 2} y={top} width={bw} height={h} fill={col} />
-              </g>
-            );
-          })}
+            {levels.map((l) =>
+              inView(l.price) ? (
+                <line
+                  key={l.key}
+                  x1={PAD.left}
+                  x2={plotR}
+                  y1={y(l.price)}
+                  y2={y(l.price)}
+                  stroke={l.color}
+                  strokeWidth="1"
+                  strokeDasharray="7 5"
+                  opacity="0.9"
+                />
+              ) : null,
+            )}
 
-          {Object.entries(overlays).map(([label, price]) => {
-            if (!Number.isFinite(price) || price <= 0) return null;
-            const color = label === 'stop' ? 'var(--red)' : label === 'pivot' ? 'var(--amber)' : 'var(--accent)';
-            return (
-              <g key={label}>
-                <line x1={PAD.left} x2={plotR} y1={y(price)} y2={y(price)} stroke={color} strokeWidth="1.1" strokeDasharray="6 4" opacity="0.95" />
-                <text x={PAD.left + 5} y={y(price) - 4} fontSize="9.5" fill={color} fontFamily="var(--font-mono)" fontWeight="600">
-                  {label} {price.toFixed(2)}
-                </text>
-              </g>
-            );
-          })}
-
-          <line
-            x1={PAD.left}
-            x2={plotR}
-            y1={y(lastReal.c)}
-            y2={y(lastReal.c)}
-            stroke={lastUp ? 'var(--green)' : 'var(--red)'}
-            strokeWidth="0.8"
-            strokeDasharray="2 3"
-            opacity="0.6"
-          />
-        </g>
-
-        {/* Last close, tagged on the axis. Outside the clip so it stays put. */}
-        {y(lastReal.c) > PAD.top - 2 && y(lastReal.c) < plotBottom + 2 && (
-          <g>
-            <rect x={plotR + 2} y={y(lastReal.c) - 7.5} width={PAD.right - 4} height={15} rx="3" fill={lastUp ? 'var(--green)' : 'var(--red)'} />
-            <text x={plotR + 6} y={y(lastReal.c) + 3.4} fontSize="9.5" fill="#08090c" fontFamily="var(--font-mono)" fontWeight="700">
-              {lastReal.c >= 100 ? lastReal.c.toFixed(1) : lastReal.c.toFixed(2)}
-            </text>
+            {visible.map(({ i, c }) => {
+              const up = c.c >= c.o;
+              const col = up ? 'var(--c-up)' : 'var(--c-down)';
+              const yo = y(c.o);
+              const yc = y(c.c);
+              const h = Math.max(1, Math.abs(yc - yo));
+              return (
+                <g key={i}>
+                  <line x1={x(i)} x2={x(i)} y1={y(c.h)} y2={y(c.l)} stroke={col} strokeWidth={Math.max(1, bw * 0.2)} />
+                  <rect x={x(i) - bw / 2} y={Math.min(yo, yc)} width={bw} height={h} fill={col} />
+                </g>
+              );
+            })}
           </g>
-        )}
 
-        {hc && hover >= from && hover < to && (
-          <line
-            x1={x(hover)}
-            x2={x(hover)}
-            y1={PAD.top}
-            y2={volTop + volH}
-            stroke="var(--fg-2)"
-            strokeWidth="0.7"
-            strokeDasharray="3 3"
-            opacity="0.7"
+          {/* Crosshair */}
+          {cursor && (
+            <g pointerEvents="none">
+              {cursor.bar != null && cursor.bar >= from && cursor.bar < to && (
+                <line x1={x(cursor.bar)} x2={x(cursor.bar)} y1={priceTop} y2={volTop + volH} stroke="var(--fg-3)" strokeWidth="0.7" strokeDasharray="3 3" />
+              )}
+              {cursorPrice && (
+                <>
+                  <line x1={PAD.left} x2={plotR} y1={cursor.y} y2={cursor.y} stroke="var(--fg-3)" strokeWidth="0.7" strokeDasharray="3 3" />
+                  <Tag x={plotR + 2} y={cursor.y} w={PAD.right - 4} text={fmtPx(cursorPrice)} bg="var(--s4)" fg="var(--fg)" />
+                </>
+              )}
+              {cursor.bar != null && cursor.bar >= from && cursor.bar < to && (
+                <g>
+                  <rect x={x(cursor.bar) - 30} y={height - PAD.bottom + 2} width="60" height="14" rx="3" fill="var(--s4)" />
+                  <text x={x(cursor.bar)} y={height - PAD.bottom + 12} fontSize="9" fill="var(--fg)" fontFamily="var(--font-mono)" textAnchor="middle">
+                    {candles[cursor.bar].d.slice(2)}
+                  </text>
+                </g>
+              )}
+            </g>
+          )}
+
+          {/* Axis tags: setup levels first, last price on top of them. */}
+          {levels.map((l) =>
+            inView(l.price) ? (
+              <Tag key={l.key} x={plotR + 2} y={y(l.price)} w={PAD.right - 4} text={fmtPx(l.price)} bg="var(--bg)" fg={l.color} stroke={l.color} />
+            ) : null,
+          )}
+          {inView(lastReal.c) && (
+            <Tag x={plotR + 2} y={y(lastReal.c)} w={PAD.right - 4} text={fmtPx(lastReal.c)} bg={lastUp ? 'var(--c-up)' : 'var(--c-down)'} fg="#08090c" bold />
+          )}
+
+          <rect
+            className="zone plot"
+            x={PAD.left}
+            y={PAD.top}
+            width={plotR - PAD.left}
+            height={height - PAD.top - PAD.bottom}
+            fill="transparent"
+            onMouseDown={(e) => startDrag(e, 'pan')}
+            onDoubleClick={() => {
+              setTimeView(null);
+              setPriceView(null);
+            }}
           />
-        )}
+          <rect
+            className="zone price"
+            x={plotR}
+            y={PAD.top}
+            width={PAD.right}
+            height={height - PAD.top - PAD.bottom}
+            fill="transparent"
+            onMouseDown={(e) => startDrag(e, 'price')}
+            onDoubleClick={() => setPriceView(null)}
+          />
+          <rect
+            className="zone time"
+            x={PAD.left}
+            y={height - PAD.bottom}
+            width={WIDTH - PAD.left}
+            height={PAD.bottom}
+            fill="transparent"
+            onMouseDown={(e) => startDrag(e, 'time')}
+            onDoubleClick={() => setTimeView(null)}
+          />
+        </svg>
 
-        {/* Hit targets, drawn last so they win the pointer. Transparent fill is
-            required — `fill: none` would not receive events. */}
-        <rect
-          className="zone plot"
-          x={PAD.left}
-          y={PAD.top}
-          width={plotR - PAD.left}
-          height={priceH + (showVolume ? volH + 10 : 0)}
-          fill="transparent"
-          onMouseDown={(e) => startDrag(e, 'pan')}
-          onDoubleClick={() => {
-            setTimeView(null);
-            setPriceView(null);
-          }}
-        />
-        <rect
-          className="zone price"
-          x={plotR}
-          y={PAD.top}
-          width={PAD.right}
-          height={priceH + (showVolume ? volH + 10 : 0)}
-          fill="transparent"
-          onMouseDown={(e) => startDrag(e, 'price')}
-          onDoubleClick={() => setPriceView(null)}
-        />
-        <rect
-          className="zone time"
-          x={PAD.left}
-          y={height - PAD.bottom}
-          width={WIDTH - PAD.left}
-          height={PAD.bottom}
-          fill="transparent"
-          onMouseDown={(e) => startDrag(e, 'time')}
-          onDoubleClick={() => setTimeView(null)}
-        />
-      </svg>
+        {/* Values overlay. Fixed height and always populated, so the panel below
+            never shifts as the pointer enters or leaves the chart. */}
+        <div className="readout">
+          <span className="sym">{symbol}</span>
+          <span className={`date ${live ? 'live' : ''}`}>{shown.d}</span>
+          <span className="ohlc">
+            <b>O</b>
+            {fmtPx(shown.o)}
+            <b>H</b>
+            {fmtPx(shown.h)}
+            <b>L</b>
+            {fmtPx(shown.l)}
+            <b>C</b>
+            <em style={{ color: shown.c >= shown.o ? 'var(--c-up)' : 'var(--c-down)' }}>{fmtPx(shown.c)}</em>
+          </span>
+          <span className={shownChg >= 0 ? 'chg pos' : 'chg neg'}>
+            {shownChg >= 0 ? '+' : ''}
+            {shownChg.toFixed(2)}%
+          </span>
+          <span className="vol">
+            <b>Vol</b>
+            {fmtVol(shown.v)}
+          </span>
+          <span className="mas">
+            {MA_LINES.map((m) =>
+              hidden.has(m.key) || !Number.isFinite(shown[m.key]) ? null : (
+                <span key={m.key} style={{ color: m.color }}>
+                  {m.label} {fmtPx(shown[m.key])}
+                </span>
+              ),
+            )}
+          </span>
+        </div>
+      </div>
 
       <div className="legend">
         <div className="ranges">
           {RANGES.map((r) => (
-            <button
-              key={r.label}
-              type="button"
-              className={`rg ${!customTime && range === r.label ? 'on' : ''}`}
-              onClick={() => pickRange(r.label)}
-            >
+            <button key={r.label} type="button" className={`rg ${!customTime && range === r.label ? 'on' : ''}`} onClick={() => pickRange(r.label)}>
               {r.label}
             </button>
           ))}
@@ -567,41 +627,42 @@ export default function Chart({ candles = [], overlays = {}, height = 340, showV
               className={`ma ${off ? 'off' : ''}`}
               style={{ '--c': m.color }}
               onClick={() => toggleMA(m.key)}
-              title={`${off ? 'Show' : 'Hide'} the ${m.label}-day moving average`}
+              data-tip={`${off ? 'Show' : 'Hide'} the ${m.label}-day moving average`}
             >
               <span className="swatch" />
               {m.label}
-              {hc && !off && Number.isFinite(hc[m.key]) ? <span className="val">{hc[m.key]}</span> : null}
             </button>
           );
         })}
+
+        <span
+          className="hint"
+          data-tip="Drag the plot to pan. Drag the price or time axis to compress and expand it. Wheel to zoom, double-click to reset."
+        >
+          ?
+        </span>
 
         {(customTime || customPrice) && (
           <button
             type="button"
             className="reset"
+            data-tip="Back to the default view"
             onClick={() => {
               setTimeView(null);
               setPriceView(null);
             }}
-            title="Double-clicking the plot resets it too"
           >
-            {span} bars{customPrice ? ' · manual scale' : ''} · reset
+            {span} bars · reset
           </button>
-        )}
-
-        {hc && (
-          <span className="ohlc mono">
-            {hc.d} &nbsp; O {hc.o} &nbsp; H {hc.h} &nbsp; L {hc.l} &nbsp; C{' '}
-            <b style={{ color: hc.c >= hc.o ? 'var(--green)' : 'var(--red)' }}>{hc.c}</b> &nbsp; V{' '}
-            {hc.v >= 1e6 ? `${(hc.v / 1e6).toFixed(1)}M` : `${(hc.v / 1e3).toFixed(0)}K`}
-          </span>
         )}
       </div>
 
       <style jsx>{`
         .wrap {
           width: 100%;
+        }
+        .plot {
+          position: relative;
         }
         svg {
           width: 100%;
@@ -628,15 +689,90 @@ export default function Chart({ candles = [], overlays = {}, height = 340, showV
         svg.drag-time :global(.zone) {
           cursor: ew-resize;
         }
+
+        .readout {
+          position: absolute;
+          top: 6px;
+          left: 12px;
+          right: 74px;
+          height: ${READOUT_H - 8}px;
+          display: flex;
+          align-items: center;
+          gap: 13px;
+          pointer-events: none;
+          font-family: var(--font-mono);
+          font-size: 0.7rem;
+          font-variant-numeric: tabular-nums;
+          white-space: nowrap;
+          overflow: hidden;
+        }
+        .sym {
+          font-weight: 700;
+          font-size: 0.78rem;
+          letter-spacing: 0.04em;
+          color: var(--fg);
+        }
+        .date {
+          color: var(--fg-3);
+        }
+        .date.live {
+          color: var(--accent);
+        }
+        .ohlc {
+          display: inline-flex;
+          gap: 4px;
+          align-items: baseline;
+          color: var(--fg-2);
+        }
+        .ohlc :global(b) {
+          color: var(--fg-3);
+          font-weight: 500;
+          margin-left: 5px;
+        }
+        .ohlc :global(b):first-child {
+          margin-left: 0;
+        }
+        .ohlc :global(em) {
+          font-style: normal;
+          font-weight: 700;
+        }
+        .chg {
+          font-weight: 700;
+        }
+        .chg.pos {
+          color: var(--c-up);
+        }
+        .chg.neg {
+          color: var(--c-down);
+        }
+        .vol {
+          color: var(--fg-2);
+        }
+        .vol :global(b) {
+          color: var(--fg-3);
+          font-weight: 500;
+          margin-right: 4px;
+        }
+        .mas {
+          display: inline-flex;
+          gap: 10px;
+          margin-left: auto;
+          opacity: 0.9;
+        }
+
         .legend {
           display: flex;
           gap: 4px;
           align-items: center;
-          padding: 8px 10px 2px;
+          min-height: 36px;
+          padding: 7px 10px 3px;
           font-size: 0.68rem;
           font-family: var(--font-mono);
           color: var(--fg-3);
-          flex-wrap: wrap;
+          /* One line, always. Wrapping here changed the panel height and let the
+             hint text run over the moving-average toggles. */
+          flex-wrap: nowrap;
+          white-space: nowrap;
         }
         .ranges {
           display: flex;
@@ -702,17 +838,30 @@ export default function Chart({ candles = [], overlays = {}, height = 340, showV
         .ma.off .swatch {
           background: var(--fg-3);
         }
-        .val {
+        .hint {
+          margin-left: auto;
+          display: grid;
+          place-items: center;
+          width: 17px;
+          height: 17px;
+          border: 1px solid var(--b1);
+          border-radius: 50%;
+          color: var(--fg-3);
+          font-size: 0.62rem;
+          cursor: help;
+          flex-shrink: 0;
+        }
+        .hint:hover {
           color: var(--fg-2);
-          opacity: 0.85;
+          border-color: var(--b2);
         }
         .reset {
-          margin-left: 4px;
+          margin-left: 8px;
           padding: 3px 9px;
           background: var(--s2);
           border: 1px solid var(--b1);
           border-radius: 5px;
-          color: var(--fg-3);
+          color: var(--fg-2);
           font-family: inherit;
           font-size: inherit;
           cursor: pointer;
@@ -720,11 +869,6 @@ export default function Chart({ candles = [], overlays = {}, height = 340, showV
         .reset:hover {
           color: var(--fg);
           border-color: var(--b2);
-        }
-        .ohlc {
-          margin-left: auto;
-          color: var(--fg-2);
-          font-size: 0.7rem;
         }
         .empty {
           padding: 40px;
@@ -734,5 +878,17 @@ export default function Chart({ candles = [], overlays = {}, height = 340, showV
         }
       `}</style>
     </div>
+  );
+}
+
+/** Price-axis tag: a pill anchored to the scale rather than a floating label. */
+function Tag({ x, y, w, text, bg, fg, stroke, bold }) {
+  return (
+    <g pointerEvents="none">
+      <rect x={x} y={y - 7.5} width={w} height={15} rx="3" fill={bg} stroke={stroke ?? 'none'} strokeWidth={stroke ? 1 : 0} />
+      <text x={x + 5} y={y + 3.4} fontSize="9.5" fill={fg} fontFamily="var(--font-mono)" fontWeight={bold ? 700 : 600}>
+        {text}
+      </text>
+    </g>
   );
 }

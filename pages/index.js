@@ -22,7 +22,7 @@ import {
   compactNumber,
   parseCompact,
 } from '../components/controls';
-import { loadPrefs, savePrefs, putScan, getScan, lastScan } from '../ui/prefs';
+import { loadPrefs, savePrefs, putScan, getScan, lastScan, initPrefs } from '../ui/prefs';
 
 const ALL_SETUPS = ['VCP', 'FLAT_BASE', 'CUP_HANDLE', 'HTF', 'EP', 'MA_PULLBACK', 'POCKET_PIVOT', 'INSIDE_COIL'];
 const ALL_STATES = ['TRIGGERED', 'IMMINENT', 'FORMING', 'EXTENDED'];
@@ -109,12 +109,20 @@ export default function ScannerPage() {
   // user's settings rather than the defaults. Reading storage here rather than
   // in the initial state keeps the first render identical to the exported HTML.
   useEffect(() => {
-    const saved = loadPrefs('scanner', DEFAULTS);
-    setFilters(saved);
-    setSort(loadPrefs('scannerSort', { key: null, dir: 'desc' }));
-    const prior = getScan(saved) ?? lastScan();
-    if (prior) setResult(prior);
-    setRestored(true);
+    let alive = true;
+    // Preferences now live on disk behind the bridge, so hydration is async.
+    initPrefs().then(() => {
+      if (!alive) return;
+      const saved = loadPrefs('scanner', DEFAULTS);
+      setFilters(saved);
+      setSort(loadPrefs('scannerSort', { key: null, dir: 'desc' }));
+      const prior = getScan(saved) ?? lastScan();
+      if (prior) setResult(prior);
+      setRestored(true);
+    });
+    return () => {
+      alive = false;
+    };
   }, []);
 
   // Persist whenever the filters or the sort column settle.
@@ -489,8 +497,11 @@ function FilterBar({ filters, set, onScan, query, setQuery }) {
 
       <style jsx>{`
         .bar {
-          padding: 13px 15px;
+          padding: 14px 16px 15px;
           margin-bottom: 14px;
+          background: linear-gradient(var(--s2), var(--s1));
+          border-color: var(--b2);
+          box-shadow: var(--sh-2), var(--hairline);
         }
         .row {
           display: flex;
@@ -499,9 +510,9 @@ function FilterBar({ filters, set, onScan, query, setQuery }) {
           flex-wrap: wrap;
         }
         .adv {
-          margin-top: 13px;
-          padding-top: 13px;
-          border-top: 1px solid var(--b1);
+          margin-top: 14px;
+          padding-top: 14px;
+          border-top: 1px solid var(--b2);
         }
         .more {
           display: flex;

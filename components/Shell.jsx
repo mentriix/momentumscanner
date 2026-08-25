@@ -46,18 +46,26 @@ export default function Shell({ title, children, right }) {
 
   function toggleTheme() {
     const root = document.documentElement;
-    // Enable transitions only for the duration of the swap.
-    root.classList.add('theming');
-    clearTimeout(fadeTimer.current);
-    fadeTimer.current = setTimeout(() => root.classList.remove('theming'), 280);
+    const next = !dark;
 
-    setDark((prev) => {
-      const next = !prev;
+    const apply = () => {
       root.classList.toggle('light', !next);
+      setDark(next);
       localStorage.setItem('theme', next ? 'dark' : 'light');
       api.setTheme(next ? 'dark' : 'light');
-      return next;
-    });
+    };
+
+    // One compositor-driven cross-fade of the whole document beats transitioning
+    // a property on every element — see the note in globals.css.
+    if (typeof document.startViewTransition === 'function') {
+      document.startViewTransition(apply);
+      return;
+    }
+
+    root.classList.add('theming');
+    clearTimeout(fadeTimer.current);
+    fadeTimer.current = setTimeout(() => root.classList.remove('theming'), 300);
+    apply();
   }
 
   const path = router.pathname === '/' ? '/' : `${router.pathname.replace(/\/$/, '')}/`;

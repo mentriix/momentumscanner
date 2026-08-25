@@ -82,6 +82,27 @@ const METHODS = {
 
   universe: () => cachedUniverse().length,
 
+  /**
+   * Interface preferences.
+   *
+   * These cannot live in localStorage: the packaged app serves its UI from a
+   * loopback server on a port chosen at random each launch, so the page origin
+   * — and with it every web-storage bucket — is different every time. Keeping
+   * them on disk beside the market data makes them genuinely persistent.
+   */
+  getPrefs: () => {
+    try {
+      return JSON.parse(fs.readFileSync(paths.uiPrefs, 'utf8'));
+    } catch {
+      return {};
+    }
+  },
+
+  putPrefs: (all) => {
+    fs.writeFileSync(paths.uiPrefs, JSON.stringify(all ?? {}, null, 2));
+    return true;
+  },
+
   // ── Long-running ───────────────────────────────────────────────────────
   providerHealth: () => healthAll(),
 

@@ -86,7 +86,7 @@ export function NumField({
   }
 
   return (
-    <label className="f" title={hint}>
+    <label className="f" data-tip={hint || undefined} data-tip-below="">
       <span className="lbl">{label}</span>
       <span className="box" style={{ width }}>
         {prefix && <span className="fix">{prefix}</span>}
@@ -143,11 +143,11 @@ export function NumField({
           cursor: default;
         }
         .lbl {
-          font-size: 0.6rem;
+          font-size: 0.63rem;
           font-weight: 700;
-          letter-spacing: 0.09em;
+          letter-spacing: 0.07em;
           text-transform: uppercase;
-          color: var(--fg-3);
+          color: var(--fg-2);
           white-space: nowrap;
         }
         .box {
@@ -156,9 +156,10 @@ export function NumField({
           gap: 3px;
           height: 32px;
           padding: 0 4px 0 9px;
-          background: var(--s2);
-          border: 1px solid var(--b1);
+          background: var(--s3);
+          border: 1px solid var(--b2);
           border-radius: 7px;
+          box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.18);
           transition: border-color 0.14s, background 0.14s, box-shadow 0.14s;
         }
         .box:hover {
@@ -260,11 +261,11 @@ export function TextField({ label, value, onChange, placeholder, width = 150, ic
           gap: 5px;
         }
         .lbl {
-          font-size: 0.6rem;
+          font-size: 0.63rem;
           font-weight: 700;
-          letter-spacing: 0.09em;
+          letter-spacing: 0.07em;
           text-transform: uppercase;
-          color: var(--fg-3);
+          color: var(--fg-2);
           white-space: nowrap;
         }
         .box {
@@ -273,9 +274,10 @@ export function TextField({ label, value, onChange, placeholder, width = 150, ic
           gap: 6px;
           height: 32px;
           padding: 0 8px;
-          background: var(--s2);
-          border: 1px solid var(--b1);
+          background: var(--s3);
+          border: 1px solid var(--b2);
           border-radius: 7px;
+          box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.18);
           transition: border-color 0.14s, background 0.14s, box-shadow 0.14s;
         }
         .box:hover {
@@ -349,11 +351,11 @@ export function SelectField({ label, value, onChange, options, width = 130 }) {
           gap: 5px;
         }
         .lbl {
-          font-size: 0.6rem;
+          font-size: 0.63rem;
           font-weight: 700;
-          letter-spacing: 0.09em;
+          letter-spacing: 0.07em;
           text-transform: uppercase;
-          color: var(--fg-3);
+          color: var(--fg-2);
           white-space: nowrap;
         }
         .box {
@@ -361,9 +363,10 @@ export function SelectField({ label, value, onChange, options, width = 130 }) {
           display: flex;
           align-items: center;
           height: 32px;
-          background: var(--s2);
-          border: 1px solid var(--b1);
+          background: var(--s3);
+          border: 1px solid var(--b2);
           border-radius: 7px;
+          box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.18);
           transition: border-color 0.14s, background 0.14s, box-shadow 0.14s;
         }
         .box:hover {
@@ -443,7 +446,8 @@ export function Segmented({ label, options, value, onChange, multi = false }) {
               style={on && o.tone ? { '--seg': o.tone } : undefined}
               onClick={() => pick(o.value)}
               aria-pressed={on}
-              title={o.hint}
+              data-tip={o.hint || undefined}
+              data-tip-below=""
             >
               {o.label}
             </button>
@@ -457,11 +461,11 @@ export function Segmented({ label, options, value, onChange, multi = false }) {
           gap: 5px;
         }
         .lbl {
-          font-size: 0.6rem;
+          font-size: 0.63rem;
           font-weight: 700;
-          letter-spacing: 0.09em;
+          letter-spacing: 0.07em;
           text-transform: uppercase;
-          color: var(--fg-3);
+          color: var(--fg-2);
           white-space: nowrap;
         }
         .grp {
@@ -469,9 +473,10 @@ export function Segmented({ label, options, value, onChange, multi = false }) {
           height: 32px;
           padding: 3px;
           gap: 2px;
-          background: var(--s2);
-          border: 1px solid var(--b1);
+          background: var(--s3);
+          border: 1px solid var(--b2);
           border-radius: 7px;
+          box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.18);
         }
         .seg {
           --seg: var(--accent);
@@ -491,9 +496,10 @@ export function Segmented({ label, options, value, onChange, multi = false }) {
           background: var(--s3);
         }
         .seg.on {
-          background: color-mix(in srgb, var(--seg) 17%, transparent);
+          background: color-mix(in srgb, var(--seg) 20%, transparent);
           color: var(--seg);
           font-weight: 650;
+          box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--seg) 40%, transparent);
         }
       `}</style>
     </div>
@@ -521,7 +527,8 @@ export function StarPicker({ label, value, onChange }) {
             onMouseEnter={() => setHover(n)}
             onClick={() => onChange(value === n ? 1 : n)}
             aria-label={`Minimum ${n} stars`}
-            title={`${n}+ stars`}
+            data-tip={`Show setups rated ${n} stars or better`}
+            data-tip-below=""
           >
             <svg width="14" height="14" viewBox="0 0 24 24">
               <path
@@ -542,11 +549,11 @@ export function StarPicker({ label, value, onChange }) {
           gap: 5px;
         }
         .lbl {
-          font-size: 0.6rem;
+          font-size: 0.63rem;
           font-weight: 700;
-          letter-spacing: 0.09em;
+          letter-spacing: 0.07em;
           text-transform: uppercase;
-          color: var(--fg-3);
+          color: var(--fg-2);
           white-space: nowrap;
         }
         .box {
@@ -566,7 +573,7 @@ export function StarPicker({ label, value, onChange }) {
         .st {
           display: grid;
           place-items: center;
-          width: 19px;
+          width: 20px;
           height: 24px;
           padding: 0;
           background: none;

@@ -6,6 +6,7 @@
  *   <root>/meta.json             per-symbol sync bookkeeping
  *   <root>/universe.json         cached symbol list
  *   <root>/settings.json         user settings (providers, API keys, scan defaults)
+ *   <root>/ui-prefs.json         interface state: filters, sort, chart range
  *   <root>/calibration.json      score -> star mapping produced by the backtester
  *   <root>/backtests/*.json      saved backtest runs
  *
@@ -45,6 +46,7 @@ export const paths = {
   get meta() { return path.join(dataRoot(), 'meta.json'); },
   get universe() { return path.join(dataRoot(), 'universe.json'); },
   get settings() { return path.join(dataRoot(), 'settings.json'); },
+  get uiPrefs() { return path.join(dataRoot(), 'ui-prefs.json'); },
   get calibration() { return path.join(dataRoot(), 'calibration.json'); },
   get backtests() { return path.join(dataRoot(), 'backtests'); },
   get cache() { return path.join(dataRoot(), 'cache'); },

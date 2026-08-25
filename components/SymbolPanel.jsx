@@ -86,7 +86,7 @@ export default function SymbolPanel({ symbol, row, onClose }) {
             </div>
 
             <div className="chart card">
-              <Chart candles={data.candles} overlays={overlays} height={368} />
+              <Chart candles={data.candles} overlays={overlays} height={392} symbol={symbol} />
             </div>
 
             {setups.length > 1 && (
@@ -114,21 +114,24 @@ export default function SymbolPanel({ symbol, row, onClose }) {
 
                 <p className="notes">{chosen.notes?.join(' · ')}</p>
 
-                <div className="plan">
-                  <Plan label="Buy stop" value={fmt.money(chosen.pivot)} note="trigger" tone="accent" />
-                  <Plan label="Stop loss" value={fmt.money(chosen.stop)} note={`${fmt.plain(chosen.riskPct)}% risk`} tone="neg" />
-                  <Plan label="Target 2R" value={fmt.money(chosen.pivot + risk * 2)} note="partial" />
-                  <Plan label="Target 3R" value={fmt.money(chosen.pivot + risk * 3)} note="scale out" tone="pos" />
-                  <Plan
-                    label="Distance"
-                    value={fmt.pct(chosen.distToPivotPct)}
-                    note={chosen.distToPivotPct <= 0 ? 'above trigger' : 'to trigger'}
-                  />
-                  <Plan
-                    label="Size for 1% risk"
-                    value={`${Math.floor((10000 * 0.01) / Math.max(risk, 0.01)).toLocaleString()} sh`}
-                    note="per $10k equity"
-                  />
+                <div className="planwrap">
+                  <div className="plabel">Trade plan</div>
+                  <div className="plan">
+                    <Plan label="Buy stop" value={fmt.money(chosen.pivot)} note="trigger" tone="accent" big />
+                    <Plan label="Stop loss" value={fmt.money(chosen.stop)} note={`${fmt.plain(chosen.riskPct)}% risk`} tone="neg" big />
+                    <Plan label="Target 2R" value={fmt.money(chosen.pivot + risk * 2)} note="take partial" />
+                    <Plan label="Target 3R" value={fmt.money(chosen.pivot + risk * 3)} note="scale out" tone="pos" />
+                    <Plan
+                      label="Distance"
+                      value={fmt.pct(chosen.distToPivotPct)}
+                      note={chosen.distToPivotPct <= 0 ? 'above trigger' : 'to trigger'}
+                    />
+                    <Plan
+                      label="Size · 1% risk"
+                      value={`${Math.floor((10000 * 0.01) / Math.max(risk, 0.01)).toLocaleString()} sh`}
+                      note="per $10k equity"
+                    />
+                  </div>
                 </div>
 
                 {chosen.hist && chosen.hist.trades > 0 && (
@@ -166,10 +169,11 @@ export default function SymbolPanel({ symbol, row, onClose }) {
       <style jsx>{`
         .scrim {
           position: fixed;
-          inset: 0;
-          background: rgba(0, 0, 0, 0.5);
+          inset: var(--hh) 0 0 0;
+          background: rgba(0, 0, 0, 0.55);
+          backdrop-filter: blur(1.5px);
           z-index: 200;
-          animation: fade 0.15s;
+          animation: fade 0.22s var(--ease);
         }
         @keyframes fade {
           from {
@@ -178,38 +182,44 @@ export default function SymbolPanel({ symbol, row, onClose }) {
         }
         .panel {
           position: fixed;
-          top: 0;
+          top: var(--hh);
           right: 0;
           bottom: 0;
-          width: min(760px, 92vw);
+          width: min(820px, 94vw);
           background: var(--bg);
-          border-left: 1px solid var(--b1);
+          border-left: 1px solid var(--b2);
+          box-shadow: var(--sh-3);
           z-index: 201;
           overflow-y: auto;
-          padding: 16px 20px 40px;
-          animation: slide 0.18s ease-out;
+          overscroll-behavior: contain;
+          padding: 0 20px 40px;
+          animation: slide 0.26s var(--ease);
         }
         @keyframes slide {
           from {
-            transform: translateX(24px);
-            opacity: 0.4;
+            transform: translateX(40px);
+            opacity: 0;
           }
         }
+        /* Sticky so the ticker and the close button stay reachable however far
+           down the panel you scroll. */
         header {
+          position: sticky;
+          top: 0;
+          z-index: 2;
           display: flex;
           align-items: flex-start;
           gap: 12px;
-          margin-bottom: 14px;
-          /* The drawer runs to the top of the window, and the OS paints its
-             minimise/maximise/close buttons over that strip no matter what this
-             page does. Reserve the same width the app header does, or the
-             drawer's own buttons end up underneath them. */
-          padding-right: var(--wc-right, 0px);
+          padding: 15px 0 13px;
+          margin-bottom: 13px;
+          background: linear-gradient(var(--bg) 72%, transparent);
+          border-bottom: 1px solid var(--b1);
         }
         .ttl h2 {
-          font-size: 1.3rem;
-          font-weight: 660;
-          letter-spacing: -0.02em;
+          font-size: 1.42rem;
+          font-weight: 680;
+          letter-spacing: -0.025em;
+          line-height: 1.15;
         }
         .co {
           font-size: 0.78rem;
@@ -232,15 +242,19 @@ export default function SymbolPanel({ symbol, row, onClose }) {
           display: grid;
           grid-template-columns: repeat(6, 1fr);
           gap: 12px;
-          margin-bottom: 14px;
+          margin-bottom: 12px;
+          padding: 11px 14px;
+          background: var(--s1);
+          border: 1px solid var(--b1);
+          border-radius: var(--radius);
         }
         .chart {
           /* The plot draws its own margins, so the card only supplies the
              hairline and a little breathing room under the legend. */
           padding: 2px 2px 6px;
           margin-bottom: 14px;
-          background: var(--s1);
           overflow: hidden;
+          box-shadow: var(--sh-2), var(--hairline);
         }
         .tabs {
           display: flex;
@@ -249,21 +263,28 @@ export default function SymbolPanel({ symbol, row, onClose }) {
           flex-wrap: wrap;
         }
         .tab {
-          padding: 4px 10px;
+          padding: 5px 12px;
           background: var(--s2);
           border: 1px solid var(--b1);
-          border-radius: var(--radius);
-          font-size: 0.74rem;
+          border-radius: 7px;
+          font-size: 0.75rem;
           color: var(--fg-3);
           cursor: pointer;
+          transition: background 0.14s, color 0.14s, border-color 0.14s, transform 0.12s var(--ease);
+        }
+        .tab:hover {
+          color: var(--fg-2);
+          transform: translateY(-1px);
         }
         .tab.on {
-          background: var(--s4);
-          color: var(--fg);
-          border-color: var(--b2);
+          background: var(--accent-dim);
+          color: var(--accent);
+          border-color: var(--accent-border);
+          font-weight: 600;
         }
         .setup {
-          padding: 14px 16px;
+          padding: 15px 16px 16px;
+          box-shadow: var(--sh-2), var(--hairline);
         }
         .shead {
           display: flex;
@@ -282,22 +303,38 @@ export default function SymbolPanel({ symbol, row, onClose }) {
           color: var(--fg-2);
           margin-bottom: 14px;
         }
+        .planwrap {
+          border: 1px solid var(--b1);
+          border-radius: var(--radius);
+          overflow: hidden;
+        }
+        .plabel {
+          padding: 6px 12px;
+          background: var(--s2);
+          border-bottom: 1px solid var(--b1);
+          font-size: 0.6rem;
+          font-weight: 700;
+          letter-spacing: 0.09em;
+          text-transform: uppercase;
+          color: var(--fg-3);
+        }
         .plan {
           display: grid;
           grid-template-columns: repeat(3, 1fr);
-          gap: 12px;
-          padding: 12px;
+          gap: 14px 12px;
+          padding: 13px;
           background: var(--s2);
-          border-radius: var(--radius);
         }
         .hist {
-          margin-top: 12px;
-          padding: 9px 12px;
+          margin-top: 13px;
+          padding: 10px 13px;
           background: var(--accent-dim);
           border: 1px solid var(--accent-border);
-          border-radius: var(--radius);
+          border-left: 3px solid var(--accent);
+          border-radius: 7px;
           font-size: 0.76rem;
           color: var(--fg-2);
+          line-height: 1.55;
         }
         .hist b {
           color: var(--fg);
@@ -341,17 +378,36 @@ export default function SymbolPanel({ symbol, row, onClose }) {
   );
 }
 
-function Plan({ label, value, note, tone }) {
+function Plan({ label, value, note, tone, big }) {
   const color = tone === 'pos' ? 'var(--green)' : tone === 'neg' ? 'var(--red)' : tone === 'accent' ? 'var(--accent)' : 'var(--fg)';
   return (
-    <div>
-      <div style={{ fontSize: '0.6rem', letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--fg-3)', fontWeight: 700 }}>
-        {label}
-      </div>
-      <div className="mono" style={{ fontSize: '0.98rem', fontWeight: 600, color }}>
+    <div className="p">
+      <div className="l">{label}</div>
+      <div className="v mono" style={{ color, fontSize: big ? '1.14rem' : '0.98rem' }}>
         {value}
       </div>
-      <div style={{ fontSize: '0.66rem', color: 'var(--fg-3)' }}>{note}</div>
+      <div className="n">{note}</div>
+      <style jsx>{`
+        .p {
+          min-width: 0;
+        }
+        .l {
+          font-size: 0.6rem;
+          letter-spacing: 0.08em;
+          text-transform: uppercase;
+          color: var(--fg-3);
+          font-weight: 700;
+          margin-bottom: 1px;
+        }
+        .v {
+          font-weight: 650;
+          line-height: 1.3;
+        }
+        .n {
+          font-size: 0.66rem;
+          color: var(--fg-2);
+        }
+      `}</style>
     </div>
   );
 }
