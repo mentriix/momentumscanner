@@ -21,9 +21,9 @@
   --b1: #232838;
   --b2: #313850;
 
-  --fg: #eef1f8;
-  --fg-2: #9aa3bd;
-  --fg-3: #6e7896;
+  --fg: #f2f4fa;
+  --fg-2: #a8b1ca;
+  --fg-3: #7d87a3;
 
   --accent: #4d8dff;
   --accent-dim: rgba(77, 141, 255, 0.14);
@@ -64,23 +64,32 @@
 
   --radius: 6px;
   --hh: 50px;
-  --font-sans: var(--font-inter), 'Segoe UI', system-ui, sans-serif;
-  --font-mono: var(--font-mono-jb), 'Cascadia Mono', Consolas, monospace;
+  /* The fallback inside var() is not decoration. Without it, a face variable
+     that is out of scope makes the whole declaration invalid at computed-value
+     time and font-family drops to the browser's serif — which is exactly what
+     happened while the faces were declared on a wrapper div. See pages/_app.js. */
+  --font-sans: var(--font-sans-face, 'Segoe UI'), 'Segoe UI', system-ui, sans-serif;
+  --font-mono: var(--font-mono-face, 'Cascadia Mono'), 'Cascadia Mono', Consolas, monospace;
 }
 
+/* The page is white, not the pale blue-grey it used to be — at #f4f5f9 behind
+   white cards the whole window read as grey. Page and card now share one white
+   and the 1px border carries the edge, which is what makes the surface look
+   lit rather than washed. The text greys came down with it: at #59627a a
+   company name under a ticker was the faintest thing on screen. */
 html.light {
-  --bg: #f4f5f9;
+  --bg: #ffffff;
   --s1: #ffffff;
-  --s2: #fafbfd;
-  --s3: #eef0f6;
-  --s4: #e3e7f0;
+  --s2: #f5f7fb;
+  --s3: #eaeef6;
+  --s4: #dde3ef;
 
-  --b1: #e0e4ee;
-  --b2: #ccd2e0;
+  --b1: #e3e8f2;
+  --b2: #c2cad9;
 
-  --fg: #131722;
-  --fg-2: #59627a;
-  --fg-3: #737c93;
+  --fg: #0a0e17;
+  --fg-2: #47516a;
+  --fg-3: #656f88;
 
   --accent: #2563eb;
   --accent-dim: rgba(37, 99, 235, 0.1);
@@ -105,10 +114,12 @@ html.light {
   /* White would vanish on a light background — the 200-day goes dark instead. */
   --ma200: #38405a;
 
-  --sh-1: 0 1px 2px rgba(16, 24, 40, 0.06);
-  --sh-2: 0 4px 14px -4px rgba(16, 24, 40, 0.12), 0 1px 3px rgba(16, 24, 40, 0.08);
-  --sh-3: 0 24px 60px -12px rgba(16, 24, 40, 0.22), 0 8px 20px -8px rgba(16, 24, 40, 0.14);
-  --hairline: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --sh-1: 0 1px 3px rgba(13, 20, 38, 0.07), 0 1px 1px rgba(13, 20, 38, 0.04);
+  --sh-2: 0 4px 16px -4px rgba(13, 20, 38, 0.14), 0 1px 3px rgba(13, 20, 38, 0.09);
+  --sh-3: 0 24px 60px -12px rgba(13, 20, 38, 0.24), 0 8px 20px -8px rgba(13, 20, 38, 0.16);
+  /* A white inset line on a white card does nothing; keep the slot filled with a
+     valid shadow so `box-shadow: var(--sh-1), var(--hairline)` still parses. */
+  --hairline: 0 0 0 0 transparent;
   --glow-accent: 0 0 0 1px var(--accent-border), 0 4px 16px -6px rgba(37, 99, 235, 0.35);
 }
 
@@ -117,11 +128,19 @@ body {
   height: 100%;
 }
 
+/* Every type size in the app is in rem and every bit of spacing is in px, so
+   this one number sets the reading size without loosening the tables: rows are
+   as tall as their padding, not as their text. 17 over the default 16 is a
+   sixth of a step — enough to stop the smallest labels reading as fine print. */
+html {
+  font-size: 17px;
+}
+
 body {
   background: var(--bg);
   color: var(--fg);
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: 0.88rem;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   overflow-y: scroll;
@@ -431,7 +450,7 @@ html.theme-swap *::after {
   gap: 4px;
 }
 .field > label {
-  font-size: 0.62rem;
+  font-size: 0.66rem;
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -519,7 +538,7 @@ html.light input[type='date']::-webkit-calendar-picker-indicator {
   gap: 4px;
   padding: 1px 7px;
   border-radius: 3px;
-  font-size: 0.62rem;
+  font-size: 0.66rem;
   font-weight: 700;
   letter-spacing: 0.05em;
   text-transform: uppercase;
@@ -552,7 +571,7 @@ html.light input[type='date']::-webkit-calendar-picker-indicator {
 table.grid {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.8rem;
+  font-size: 0.82rem;
 }
 table.grid thead th {
   position: sticky;
@@ -560,7 +579,7 @@ table.grid thead th {
   z-index: 2;
   background: var(--s2);
   padding: 7px 10px;
-  font-size: 0.63rem;
+  font-size: 0.66rem;
   font-weight: 700;
   letter-spacing: 0.07em;
   text-transform: uppercase;

@@ -293,7 +293,7 @@ export default function BacktestPage() {
           border-top: 1px solid var(--b1);
         }
         .rl {
-          font-size: 0.6rem;
+          font-size: 0.65rem;
           font-weight: 700;
           letter-spacing: 0.08em;
           text-transform: uppercase;

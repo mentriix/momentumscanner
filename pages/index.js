@@ -337,12 +337,12 @@ export default function ScannerPage() {
         }
         .sym {
           font-family: var(--font-mono);
-          font-weight: 650;
+          font-weight: 700;
           letter-spacing: 0.02em;
         }
         .co {
           display: block;
-          font-size: 0.69rem;
+          font-size: 0.72rem;
           color: var(--fg-2);
           max-width: 190px;
           overflow: hidden;
@@ -596,7 +596,7 @@ function Toggle({ label, checked, onChange, hint }) {
           gap: 5px;
         }
         .lbl {
-          font-size: 0.6rem;
+          font-size: 0.65rem;
           font-weight: 700;
           letter-spacing: 0.09em;
           text-transform: uppercase;

@@ -766,7 +766,10 @@ export default function Chart({ candles = [], overlays = {}, height = 380, showV
           align-items: center;
           min-height: 36px;
           padding: 7px 10px 3px;
-          font-size: 0.68rem;
+          /* Held at its old rendered size while the rest of the app grew with the
+             root scale: this line already runs the full width of the chart, and
+             the extra 6% pushed the 200-day value off the right edge. */
+          font-size: 0.64rem;
           font-family: var(--font-mono);
           color: var(--fg-3);
           /* One line, always. Wrapping here changed the panel height and let the
@@ -847,7 +850,7 @@ export default function Chart({ candles = [], overlays = {}, height = 380, showV
           border: 1px solid var(--b1);
           border-radius: 50%;
           color: var(--fg-3);
-          font-size: 0.62rem;
+          font-size: 0.66rem;
           cursor: help;
           flex-shrink: 0;
         }

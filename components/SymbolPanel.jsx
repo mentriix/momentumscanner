@@ -312,7 +312,7 @@ export default function SymbolPanel({ symbol, row, onClose }) {
           padding: 6px 12px;
           background: var(--s2);
           border-bottom: 1px solid var(--b1);
-          font-size: 0.6rem;
+          font-size: 0.65rem;
           font-weight: 700;
           letter-spacing: 0.09em;
           text-transform: uppercase;
@@ -346,7 +346,7 @@ export default function SymbolPanel({ symbol, row, onClose }) {
           margin-top: 12px;
         }
         .wl {
-          font-size: 0.6rem;
+          font-size: 0.65rem;
           font-weight: 700;
           letter-spacing: 0.08em;
           text-transform: uppercase;
@@ -392,7 +392,7 @@ function Plan({ label, value, note, tone, big }) {
           min-width: 0;
         }
         .l {
-          font-size: 0.6rem;
+          font-size: 0.65rem;
           letter-spacing: 0.08em;
           text-transform: uppercase;
           color: var(--fg-3);
@@ -404,7 +404,7 @@ function Plan({ label, value, note, tone, big }) {
           line-height: 1.3;
         }
         .n {
-          font-size: 0.66rem;
+          font-size: 0.68rem;
           color: var(--fg-2);
         }
       `}</style>

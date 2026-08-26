@@ -143,7 +143,7 @@ export function NumField({
           cursor: default;
         }
         .lbl {
-          font-size: 0.63rem;
+          font-size: 0.66rem;
           font-weight: 700;
           letter-spacing: 0.07em;
           text-transform: uppercase;
@@ -261,7 +261,7 @@ export function TextField({ label, value, onChange, placeholder, width = 150, ic
           gap: 5px;
         }
         .lbl {
-          font-size: 0.63rem;
+          font-size: 0.66rem;
           font-weight: 700;
           letter-spacing: 0.07em;
           text-transform: uppercase;
@@ -351,7 +351,7 @@ export function SelectField({ label, value, onChange, options, width = 130 }) {
           gap: 5px;
         }
         .lbl {
-          font-size: 0.63rem;
+          font-size: 0.66rem;
           font-weight: 700;
           letter-spacing: 0.07em;
           text-transform: uppercase;
@@ -461,7 +461,7 @@ export function Segmented({ label, options, value, onChange, multi = false }) {
           gap: 5px;
         }
         .lbl {
-          font-size: 0.63rem;
+          font-size: 0.66rem;
           font-weight: 700;
           letter-spacing: 0.07em;
           text-transform: uppercase;
@@ -549,7 +549,7 @@ export function StarPicker({ label, value, onChange }) {
           gap: 5px;
         }
         .lbl {
-          font-size: 0.63rem;
+          font-size: 0.66rem;
           font-weight: 700;
           letter-spacing: 0.07em;
           text-transform: uppercase;
