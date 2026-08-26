@@ -64,6 +64,9 @@ export const api = {
   openDataDir: () => (hasBridge() ? window.scanner.openDataDir() : null),
   openExternal: (url) => (hasBridge() ? window.scanner.openExternal(url) : window.open(url, '_blank', 'noreferrer')),
   setTheme: (theme) => (hasBridge() && window.scanner.setTheme ? window.scanner.setTheme(theme) : null),
+  win: (what) => (hasBridge() && window.scanner.win ? window.scanner.win(what) : null),
+  isMaximized: () => (hasBridge() && window.scanner.isMaximized ? window.scanner.isMaximized() : Promise.resolve(false)),
+  onWindowState: (handler) => (hasBridge() && window.scanner.onWindowState ? window.scanner.onWindowState(handler) : () => {}),
 };
 
 // ── Formatting helpers shared across the UI ─────────────────────────────────

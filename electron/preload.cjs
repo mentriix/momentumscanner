@@ -12,16 +12,14 @@
 const { contextBridge, ipcRenderer, webFrame } = require('electron');
 
 /**
- * Reserve room for the OS caption buttons before the first paint.
+ * Reserve room for the window buttons before the first paint.
  *
- * The renderer used to learn this width from `app:info`, an async IPC round
- * trip that only resolves once the window is already on screen. For those few
- * frames the header laid itself out with no reserve at all, so its right-hand
- * controls painted underneath the minimise button — a blue rectangle in the
- * caption strip — and then jumped left. A preload runs at document start, so
- * injecting the reserve here means the very first frame is already correct.
- * `Shell` refines the figure from `navigator.windowControlsOverlay`, which is
- * exact; these literals only have to be close enough that nothing shifts.
+ * macOS keeps the OS traffic lights on the left; everywhere else the app draws
+ * its own three on the right, pinned to the header's edge, and 146px is their
+ * width plus a gutter. Doing this here rather than from `app:info` matters
+ * because that is an async IPC round trip which only resolves once the window
+ * is on screen — the header would lay out with no reserve for the first few
+ * frames, paint its controls under the buttons, and then jump.
  */
 webFrame.insertCSS(
   process.platform === 'darwin'
@@ -42,6 +40,9 @@ ipcRenderer.on('job:progress', (_evt, msg) => {
 });
 
 contextBridge.exposeInMainWorld('scanner', {
+  /** Readable at first render, unlike `app:info` — the header needs it there. */
+  platform: process.platform,
+
   /**
    * Invoke a core method. Resolves with the payload, or throws with the
    * engine's error message.
@@ -62,6 +63,17 @@ contextBridge.exposeInMainWorld('scanner', {
   openDataDir: () => ipcRenderer.invoke('app:openDataDir'),
   openExternal: (url) => ipcRenderer.invoke('app:openExternal', url),
 
-  /** Repaint the OS-drawn window buttons to match the app theme. */
+  /** Keep the window's pre-paint background colour with the app theme. */
   setTheme: (theme) => ipcRenderer.invoke('app:theme', theme),
+
+  /** Minimise / maximise / close, for the header's own window buttons. */
+  win: (what) => ipcRenderer.invoke('win:action', what),
+  isMaximized: () => ipcRenderer.invoke('win:isMaximized'),
+
+  /** Fires when the window is maximised or restored by any route. */
+  onWindowState(handler) {
+    const fn = (_evt, state) => handler(state);
+    ipcRenderer.on('win:state', fn);
+    return () => ipcRenderer.off('win:state', fn);
+  },
 });

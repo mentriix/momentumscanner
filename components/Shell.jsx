@@ -11,14 +11,13 @@ const NAV = [
   { href: '/settings/', label: 'Data' },
 ];
 
-/** Breathing room between the last header control and the OS caption buttons. */
-const GUTTER = 8;
-
 /** App chrome: title bar, navigation, theme toggle, and the no-engine banner. */
 export default function Shell({ title, children, right }) {
   const router = useRouter();
   const [dark, setDark] = useState(true);
   const [info, setInfo] = useState(null);
+  const [maximized, setMaximized] = useState(false);
+  const [controls, setControls] = useState(false);
   const bridge = useBridge();
 
   useEffect(() => {
@@ -38,49 +37,49 @@ export default function Shell({ title, children, right }) {
   }, []);
 
   /**
-   * Keep the caption-button reserve exact.
+   * Whether this build hosts its own window buttons.
    *
-   * The app draws its own title bar, so the header has to leave room for the OS
-   * window buttons. The preload injects a static reserve before the first paint;
-   * this narrows it to the real figure, which the compositor reports with no IPC
-   * and which changes when the window moves to a display at another scale.
+   * Read after mount rather than during render: the exported HTML is produced
+   * with no bridge, and deciding differently on the first client render is a
+   * hydration mismatch. The header's reserve comes from the preload's CSS, so
+   * the space is already there and nothing shifts when they appear.
    */
   useEffect(() => {
-    const wco = typeof navigator === 'undefined' ? null : navigator.windowControlsOverlay;
-    if (!wco?.visible) return undefined;
-
-    const root = document.documentElement;
-    const measure = () => {
-      const r = wco.getTitlebarAreaRect();
-      if (!r?.width) return; // overlay hidden (full screen) — keep the last good value
-      const right = Math.max(0, Math.round(window.innerWidth - (r.x + r.width)));
-      const left = Math.max(0, Math.round(r.x));
-      root.style.setProperty('--wc-right', `${right ? right + GUTTER : 0}px`);
-      root.style.setProperty('--wc-left', `${left ? left + GUTTER : 0}px`);
-    };
-
-    measure();
-    wco.addEventListener('geometrychange', measure);
-    return () => wco.removeEventListener('geometrychange', measure);
+    setControls(typeof window !== 'undefined' && Boolean(window.scanner) && window.scanner.platform !== 'darwin');
+    api.isMaximized().then(setMaximized).catch(() => {});
+    return api.onWindowState((s) => setMaximized(Boolean(s?.maximized)));
   }, []);
 
   const fadeTimer = useRef(null);
+  const swap = useRef(null);
 
   function toggleTheme() {
     const root = document.documentElement;
     const next = !dark;
+    const name = next ? 'dark' : 'light';
 
     const apply = () => {
       root.classList.toggle('light', !next);
       setDark(next);
-      localStorage.setItem('theme', next ? 'dark' : 'light');
-      api.setTheme(next ? 'dark' : 'light');
+      localStorage.setItem('theme', name);
     };
+
+    // Every window button is page content now, so the whole swap is one
+    // animation; the main process only needs the window's pre-paint colour,
+    // which nothing can see while this runs.
+    api.setTheme(name);
 
     // One compositor-driven cross-fade of the whole document beats transitioning
     // a property on every element — see the note in globals.css.
     if (typeof document.startViewTransition === 'function') {
-      document.startViewTransition(apply);
+      root.classList.add('theme-swap');
+      const vt = document.startViewTransition(apply);
+      swap.current = vt;
+      // Toggling again mid-fade skips this transition and starts another; only
+      // the one still running may lift the suspension.
+      vt.finished.finally(() => {
+        if (swap.current === vt) root.classList.remove('theme-swap');
+      });
       return;
     }
 
@@ -143,6 +142,44 @@ export default function Shell({ title, children, right }) {
             </button>
           </div>
         </div>
+
+        {/*
+          The window buttons are part of the page, not the OS. Windows can
+          composite its own strip here instead, but that strip repaints on a
+          different schedule from the page and so cannot be held in step through
+          a theme cross-fade — see the note in electron/main.js.
+        */}
+        {controls && (
+          <div className="wc nodrag">
+            <button className="wcb" onClick={() => api.win('minimize')} title="Minimise" aria-label="Minimise">
+              <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden>
+                <path d="M0 5h10" stroke="currentColor" strokeWidth="1" />
+              </svg>
+            </button>
+            <button
+              className="wcb"
+              onClick={() => api.win('maximize')}
+              title={maximized ? 'Restore' : 'Maximise'}
+              aria-label={maximized ? 'Restore' : 'Maximise'}
+            >
+              <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden>
+                {maximized ? (
+                  <>
+                    <path d="M2.5 0.5h7v7h-2" stroke="currentColor" strokeWidth="1" />
+                    <rect x="0.5" y="2.5" width="7" height="7" stroke="currentColor" strokeWidth="1" />
+                  </>
+                ) : (
+                  <rect x="0.5" y="0.5" width="9" height="9" stroke="currentColor" strokeWidth="1" />
+                )}
+              </svg>
+            </button>
+            <button className="wcb close" onClick={() => api.win('close')} title="Close" aria-label="Close">
+              <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden>
+                <path d="M0 0l10 10M10 0L0 10" stroke="currentColor" strokeWidth="1" />
+              </svg>
+            </button>
+          </div>
+        )}
       </header>
 
       <main className="container body">
@@ -181,6 +218,44 @@ export default function Shell({ title, children, right }) {
           display: flex;
           align-items: center;
           gap: 26px;
+        }
+        /* Pinned to the window's corner rather than laid out with the rest of
+           the header, which is centred and capped at the container width. One
+           pixel short of the header so its bottom rule runs the full width. */
+        .wc {
+          position: absolute;
+          top: 0;
+          right: 0;
+          height: calc(var(--hh) - 1px);
+          display: flex;
+        }
+        .wcb {
+          width: 46px;
+          height: 100%;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          background: transparent;
+          border: 0;
+          color: var(--fg-2);
+          cursor: pointer;
+          transition: background 0.12s, color 0.12s;
+        }
+        .wcb:hover {
+          background: var(--s3);
+          color: var(--fg);
+        }
+        .wcb:active {
+          background: var(--s4);
+        }
+        /* Windows' own close-button red, which reads the same in both themes. */
+        .wcb.close:hover {
+          background: #c42b1c;
+          color: #fff;
+        }
+        .wcb.close:active {
+          background: #b7261a;
+          color: #fff;
         }
         .brand {
           display: flex;

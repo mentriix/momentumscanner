@@ -158,19 +158,8 @@ function windowIcon() {
 /** Title-bar height, matched to the app header so the window buttons line up. */
 const TITLEBAR_H = 50;
 
-/**
- * The window-controls overlay is composited on top of the page, so an overlay
- * as tall as the header hides the header's 1px bottom border behind the caption
- * buttons — the separator visibly stops ~140px short of the right edge. One
- * pixel shorter and the line runs the full width again.
- */
-const OVERLAY_H = TITLEBAR_H - 1;
-
-/** Overlay colours per theme. Kept in sync with --bg / --fg-2 in globals.css. */
-const OVERLAY = {
-  dark: { color: '#0b0c10', symbolColor: '#9aa3bd' },
-  light: { color: '#f4f5f9', symbolColor: '#59627a' },
-};
+/** Window background, seen only before the first paint and while resizing. */
+const WINDOW_BG = { dark: '#0b0c10', light: '#f4f5f9' };
 
 async function createWindow() {
   const isMac = process.platform === 'darwin';
@@ -188,15 +177,22 @@ async function createWindow() {
     // Windows and Linux take the window icon from here; macOS uses the bundle
     // icon electron-builder generates from build/icon.png.
     ...(windowIcon() ? { icon: windowIcon() } : {}),
-    // The app's own header acts as the title bar. On Windows and Linux the
-    // overlay keeps real, OS-drawn minimise/maximise/close buttons — so the
-    // window still behaves like a window — while removing the separate title
-    // strip and the menu bar above it. macOS keeps its traffic lights, inset to
-    // sit on the header row.
+    // The app's own header acts as the title bar.
+    //
+    // On Windows and Linux this used `titleBarOverlay`, which keeps OS-drawn
+    // caption buttons on a strip Windows composites on top of the page. That
+    // strip repaints on Chromium's schedule, not the page's, so it could not be
+    // held in step through a theme cross-fade: the corner ran a frame or so
+    // ahead or behind and drew as a lighter or darker rectangle — ~18 of 255
+    // levels in a recorded swap, plainly visible against the flat header. No
+    // amount of timing work closes that, because there are two repaint
+    // pipelines. So the app draws its own minimise/maximise/close instead
+    // (see Shell.jsx) and the corner becomes ordinary page content, on the same
+    // clock as everything around it. The cost is Windows' Snap Layouts flyout
+    // on hover, which only the overlay provides; Win+Z and edge-snapping still
+    // work. macOS keeps its traffic lights, inset to sit on the header row.
     titleBarStyle: isMac ? 'hiddenInset' : 'hidden',
-    ...(isMac
-      ? { trafficLightPosition: { x: 16, y: (TITLEBAR_H - 16) / 2 } }
-      : { titleBarOverlay: { ...OVERLAY.dark, height: OVERLAY_H } }),
+    ...(isMac ? { trafficLightPosition: { x: 16, y: (TITLEBAR_H - 16) / 2 } } : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -219,6 +215,16 @@ async function createWindow() {
       if (!mainWindow.isDestroyed()) trackState(mainWindow, dataRoot());
     }, 600);
   });
+
+  // The app's maximise button draws a different glyph when the window is
+  // maximised, and the window reaches that state by routes the button knows
+  // nothing about — a double-click on the header, Win+Up, a snap gesture.
+  const pushWindowState = () => {
+    if (mainWindow.isDestroyed()) return;
+    mainWindow.webContents.send('win:state', { maximized: mainWindow.isMaximized() });
+  };
+  mainWindow.on('maximize', pushWindowState);
+  mainWindow.on('unmaximize', pushWindowState);
 
   // Without an application menu the standard accelerators would disappear with
   // it, so they are bound directly to the window instead.
@@ -345,18 +351,38 @@ ipcMain.handle('app:info', () => ({
   windowControls: process.platform === 'darwin' ? 'left' : 'right',
 }));
 
-/** Repaint the OS-drawn window buttons when the app theme changes. */
+/**
+ * Follow the app theme with the window's own background colour.
+ *
+ * Nothing on screen depends on this while the app is running: it is what the
+ * frame shows before the first paint and in the moment a resize outruns the
+ * renderer. There is no caption strip left to keep in step, so it can simply
+ * be set.
+ */
 ipcMain.handle('app:theme', (_evt, theme) => {
-  const o = OVERLAY[theme === 'light' ? 'light' : 'dark'];
-  if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.setTitleBarOverlay === 'function') {
-    try {
-      mainWindow.setTitleBarOverlay({ ...o, height: OVERLAY_H });
-    } catch {
-      /* platform without an overlay (macOS) — nothing to repaint */
-    }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.setBackgroundColor(WINDOW_BG[theme === 'light' ? 'light' : 'dark']);
   }
-  mainWindow?.setBackgroundColor(o.color);
 });
+
+/**
+ * Window controls.
+ *
+ * The buttons live in the page (see Shell.jsx), so the actions they used to get
+ * from the OS have to be routed back to it.
+ */
+ipcMain.handle('win:action', (_evt, what) => {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (what === 'minimize') mainWindow.minimize();
+  else if (what === 'close') mainWindow.close();
+  else if (what === 'maximize') {
+    if (mainWindow.isMaximized()) mainWindow.unmaximize();
+    else mainWindow.maximize();
+  }
+  return mainWindow.isDestroyed() ? false : mainWindow.isMaximized();
+});
+
+ipcMain.handle('win:isMaximized', () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isMaximized()));
 
 ipcMain.handle('app:openDataDir', () => shell.openPath(dataRoot()));
 ipcMain.handle('app:openExternal', (_evt, url) => {
