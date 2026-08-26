@@ -245,12 +245,25 @@ export default function ScannerPage() {
                               key={c.key}
                               className={c.left ? 'left' : ''}
                               style={{ cursor: c.sort === false ? 'default' : 'pointer' }}
+                              title={
+                                c.sort === false
+                                  ? undefined
+                                  : sort.key === c.key && sort.dir === 'asc'
+                                    ? 'Click to go back to breaking out first'
+                                    : 'Click to sort'
+                              }
                               onClick={() =>
                                 c.sort !== false &&
-                                setSort((s) => ({
-                                  key: c.key,
-                                  dir: s.key === c.key && s.dir === 'desc' ? 'asc' : 'desc',
-                                }))
+                                setSort((s) => {
+                                  if (s.key !== c.key) return { key: c.key, dir: 'desc' };
+                                  if (s.dir === 'desc') return { key: c.key, dir: 'asc' };
+                                  // A third click drops the column sort entirely and
+                                  // hands the table back to the scanner's own order:
+                                  // breaking out, then imminent, then building. Without
+                                  // it there is no way back once any header is clicked,
+                                  // and that order is the reason to look at this screen.
+                                  return { key: null, dir: 'desc' };
+                                })
                               }
                             >
                               {c.label}
