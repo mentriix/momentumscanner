@@ -19,7 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { setDataRoot, paths, getSettings, saveSettings, resetSettings } from '../core/config.js';
-import { syncHistory, storeStatus, selectSymbols, pruneStore } from '../core/sync.js';
+import { syncHistory, storeStatus, selectSymbols, rankByLiquidity, pruneStore } from '../core/sync.js';
 import { runScan, symbolDetail } from '../core/scanner.js';
 import { runBacktest } from '../core/backtest/engine.js';
 import { mineEdges } from '../core/backtest/edge.js';
@@ -115,9 +115,8 @@ const METHODS = {
     const opts = { full: Boolean(args?.full), onProgress: emit };
     if (args?.limit) {
       const sel = await selectSymbols({ onProgress: emit });
-      opts.symbols = sel.selected
-        .slice()
-        .sort((a, b) => (b.dollarVol || 0) - (a.dollarVol || 0))
+      opts.selected = sel.selected;
+      opts.symbols = rankByLiquidity(sel.selected)
         .slice(0, args.limit)
         .map((s) => s.symbol);
     }

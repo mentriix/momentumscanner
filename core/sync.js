@@ -126,6 +126,32 @@ export async function selectSymbols({ onProgress, signal } = {}) {
   return { selected, universe, quotes, caps, rejected };
 }
 
+/**
+ * Order a selection most-liquid first, for callers that only sync the top N.
+ *
+ * Sorting on dollar volume alone sends every symbol whose quote came back with
+ * no volume field to the very bottom, however large it is — which is how ERIC,
+ * trading $89M a day, fell outside a 1700-name cut. `selectSymbols` deliberately
+ * keeps those names, since a missing figure is not a failed liquidity test, and
+ * the ranking has to keep them too. Stand the figure in with the symbol's market
+ * cap times the median turnover of the names that do report volume: that lands
+ * it roughly where a company of its size trades, rather than at either extreme.
+ */
+export function rankByLiquidity(selected) {
+  const turnovers = [];
+  for (const s of selected) {
+    if (s.dollarVol > 0 && s.marketCap > 0) turnovers.push(s.dollarVol / s.marketCap);
+  }
+  turnovers.sort((a, b) => a - b);
+  const median = turnovers.length ? turnovers[turnovers.length >> 1] : 0;
+
+  // A name with neither figure ranks 0 and stays at the back, which is right:
+  // nothing about it suggests it belongs in a liquidity-ordered cut.
+  const rank = (s) => (s.dollarVol > 0 ? s.dollarVol : s.marketCap > 0 ? s.marketCap * median : 0);
+
+  return selected.slice().sort((a, b) => rank(b) - rank(a));
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Sync
 // ─────────────────────────────────────────────────────────────────────────────
@@ -135,6 +161,7 @@ export async function selectSymbols({ onProgress, signal } = {}) {
  *
  * @param {object} opts
  * @param {string[]} [opts.symbols]  explicit list; otherwise selectSymbols() runs
+ * @param {object[]} [opts.selected]  full selection behind that list, for the meta
  * @param {boolean}  [opts.full]     re-download full history instead of extending
  * @param {function} [opts.onProgress]
  * @param {AbortSignal} [opts.signal]
@@ -152,6 +179,12 @@ export async function syncHistory(opts = {}) {
     selection = await selectSymbols({ onProgress, signal });
     list = selection.selected.map((s) => s.symbol);
     meta.selected = selection.selected;
+  } else if (opts.selected?.length) {
+    // A caller that narrowed the list itself still knows the whole set that
+    // passed the liquidity test. Record that, so the store status reports what
+    // the universe holds instead of what this one run happened to fetch — the
+    // difference between the two is exactly what a short sync leaves behind.
+    meta.selected = opts.selected;
   }
 
   // Benchmarks are always synced — the scanner cannot compute RS without them.

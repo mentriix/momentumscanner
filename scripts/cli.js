@@ -13,7 +13,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { syncHistory, storeStatus, selectSymbols } from '../core/sync.js';
+import { syncHistory, storeStatus, selectSymbols, rankByLiquidity } from '../core/sync.js';
 import { runScan, symbolDetail } from '../core/scanner.js';
 import { runBacktest } from '../core/backtest/engine.js';
 import { mineEdges } from '../core/backtest/edge.js';
@@ -86,17 +86,17 @@ async function doSync() {
 
   console.log(`\nSync ${full ? '(full history)' : '(incremental)'}\n`);
   let symbols;
+  let selected;
   if (limit) {
     const sel = await selectSymbols({ onProgress: progress });
-    symbols = sel.selected
-      .slice()
-      .sort((a, b) => (b.dollarVol || 0) - (a.dollarVol || 0))
+    selected = sel.selected;
+    symbols = rankByLiquidity(sel.selected)
       .slice(0, limit)
       .map((s) => s.symbol);
-    console.log(`\n  limiting to the ${symbols.length} most liquid symbols`);
+    console.log(`\n  limiting to the ${symbols.length} most liquid of ${selected.length} symbols`);
   }
 
-  const res = await syncHistory({ full, symbols, onProgress: progress });
+  const res = await syncHistory({ full, symbols, selected, onProgress: progress });
   console.log('');
   console.log(`  created ${res.created}  updated ${res.updated}  empty ${res.empty}  failed ${res.failed}  skipped ${res.skipped}`);
   console.log(`  ${res.storedSymbols} symbols stored, ${bytes(res.storeBytes)} on disk, ${res.elapsedSec}s`);
