@@ -333,36 +333,23 @@ html.theme-swap *::after {
   border-top: 1px solid var(--b2);
 }
 
-/* ── Scrollbars ───────────────────────────────────────────────────────────
-   Chromium paints scrollbars outside the view transition's snapshot and
-   repaints them on its own schedule, so any theme-dependent colour here is a
-   surface that cannot be kept in step with the page: measured against the rest
-   of the window it ran up to 28% of the fade behind, for the whole fade, in a
-   full-height strip beside content that was crossing correctly.
+/* ── Scrollbars ─────────────────────────────────────────────────────
+   Nothing draws a scrollbar. This is a desktop window, not a document: the
+   header is fixed and the table sits in a card of its own, so a grey bar
+   pinned beside either one reads as a seam rather than as a control.
 
-   The fix is to leave the scrollbar no colour of its own to get wrong. The
-   track is transparent, so it *is* the page. The thumb is one translucent grey
-   in both themes — dark over the dark background, light over the light one —
-   composited over the page, so it follows whatever the page is doing without
-   being told. Nothing here needs a transition, and nothing here can drift. */
+   Hiding the bar does not hide the overflow. Wheel, trackpad, keyboard and
+   scroll-into-view still work on every region that scrolls; only the painted
+   widget is gone. scrollbar-width covers the standards path, and the
+   ::-webkit-scrollbar rule covers Chromium, which ignores it. */
 
+* {
+  scrollbar-width: none;
+}
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
-}
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  /* padding-box keeps the 2px inset without a border in a theme colour. */
-  background: rgba(125, 136, 170, 0.38);
-  background-clip: padding-box;
-  border: 2px solid transparent;
-  border-radius: 5px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(125, 136, 170, 0.62);
-  background-clip: padding-box;
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 /* ── Layout primitives ── */
