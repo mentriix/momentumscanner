@@ -108,20 +108,24 @@ html.light {
   --c-up: #0aa864;
   --c-down: #e02f3f;
 
-  /* Darkening the dark-theme hues far enough to sit on white turned them into
-     ink: the 200-day was 10:1 against the page and read as a black line, and the
-     20-day came out brown rather than gold. These are lifted back to roughly
-     3-4:1 — present as colour on a white chart without weighing it down, while
-     the 200-day stays the darkest of the four so it still reads as the anchor.
+  /* Same hues as the dark theme, because a line that changes colour with the
+     theme has to be re-learned every time you switch. Two of them need no change
+     at all: hot pink and coral both land near 3:1 on white, which is plenty for
+     a 1.7px stroke. Every earlier attempt here darkened them anyway and turned
+     the chart to ink.
 
-     The 50-day also moves off red. At #e03127 it was 24 RGB units from the
-     down-candle fill, near enough to be the same colour, so a line meant to be
-     read against the candles was camouflaged by them. Orange puts 70 units
-     between them, which is also the tightest pair left on the chart. */
-  --ma10: #e82b8f;
-  --ma20: #d18f00;
-  --ma50: #ff6a2b;
-  --ma200: #5a6480;
+     Yellow is the exception and the only real constraint on this page. #ffd420
+     measures 1.43:1 on white — not dim, invisible; the line simply is not there.
+     #eeb000 is the least it can be deepened and still be read, and it is still
+     unmistakably yellow rather than the brown a bigger step produces.
+
+     The 200-day is white in the dark theme, where it is the brightest line and
+     reads as the anchor. Its mirror here is a neutral dark enough to hold that
+     role and no darker. */
+  --ma10: #ff45c4;
+  --ma20: #eeb000;
+  --ma50: #ff5a4e;
+  --ma200: #6b7694;
 
   --sh-1: 0 1px 3px rgba(13, 20, 38, 0.07), 0 1px 1px rgba(13, 20, 38, 0.04);
   --sh-2: 0 4px 16px -4px rgba(13, 20, 38, 0.14), 0 1px 3px rgba(13, 20, 38, 0.09);
