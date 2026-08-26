@@ -33,7 +33,7 @@
  */
 
 import { mean, round, clamp } from '../util.js';
-import { aggregate } from './stats.js';
+import { aggregate, embargoEdge } from './stats.js';
 
 /**
  * The factor list is deliberately fixed and small. Each entry says where to
@@ -76,9 +76,17 @@ const MIN_TREND = 0.5; // Spearman correlation between quintile index and outcom
 export function fitModel(trades, opts = {}) {
   const { holdoutPct = 30 } = opts;
 
-  const usable = trades.filter((t) => Number.isFinite(t.r) && !t.censored && t.features);
+  const resolved = trades.filter((t) => Number.isFinite(t.r) && !t.censored && t.features);
+
+  // Without this the holdout is the part of the log worst affected by the edge:
+  // the split puts the newest 30% of trades there, and that is exactly where
+  // dropping censored trades leaves only the ones that lost quickly. See
+  // embargoEdge for what it measured before this was here.
+  const embargo = embargoEdge(resolved);
+  const usable = embargo.kept;
+
   if (usable.length < MIN_TRADES) {
-    return { ok: false, reason: `Only ${usable.length} resolved trades; need ${MIN_TRADES} to fit an evidence model.` };
+    return { ok: false, reason: `Only ${usable.length} resolved trades clear of the data edge; need ${MIN_TRADES} to fit an evidence model.` };
   }
 
   const sorted = [...usable].sort((a, b) => a.entryDay - b.entryDay);
@@ -145,6 +153,8 @@ export function fitModel(trades, opts = {}) {
     validation: {
       trainTrades: train.length,
       holdoutTrades: holdout.length,
+      embargoDays: embargo.horizon,
+      embargoDropped: embargo.dropped,
       cvSeparation: round(bestCv, 3),
       trainSeparation: round(trainSep, 3),
       holdoutSeparation: round(holdSep, 3),

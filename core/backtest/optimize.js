@@ -21,6 +21,7 @@
  */
 
 import { WEIGHTS } from '../scoring.js';
+import { embargoEdge } from './stats.js';
 import { mean, round, clamp } from '../util.js';
 
 const DIMENSIONS = Object.keys(WEIGHTS);
@@ -37,13 +38,22 @@ const MAX_W = 0.35;
 export function fitWeights(trades, opts = {}) {
   const { holdoutPct = 30, iterations = 6, minTrades = 300 } = opts;
 
-  const usable = trades.filter(
+  const resolved = trades.filter(
     (t) => t.parts && Number.isFinite(t.r) && !t.censored && DIMENSIONS.every((d) => Number.isFinite(t.parts[d])),
   );
+
+  // The holdout below is the newest 30% of the log, which is precisely where
+  // dropping censored trades leaves only the ones that resolved fastest — the
+  // losses. Both the baseline and the fitted weights would be scored on that
+  // same skew, so the comparison survives it, but the noise it adds buries the
+  // difference the adoption test is trying to see. See embargoEdge.
+  const embargo = embargoEdge(resolved);
+  const usable = embargo.kept;
+
   if (usable.length < minTrades) {
     return {
       ok: false,
-      reason: `Only ${usable.length} usable trades; need ${minTrades} before fitting weights means anything.`,
+      reason: `Only ${usable.length} usable trades clear of the data edge; need ${minTrades} before fitting weights means anything.`,
       weights: { ...WEIGHTS },
     };
   }
@@ -99,6 +109,8 @@ export function fitWeights(trades, opts = {}) {
       baselineSeparation: round(baseTrain, 3),
       fittedSeparation: round(bestScore, 3),
     },
+    embargoDays: embargo.horizon,
+    embargoDropped: embargo.dropped,
     holdout: {
       trades: holdout.length,
       baselineSeparation: round(baseHold, 3),
