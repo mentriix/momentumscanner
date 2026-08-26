@@ -182,33 +182,43 @@ export default function Shell({ title, children, right }) {
         )}
       </header>
 
-      <main className="container body">
-        {bridge === false && (
-          <div className="banner warn">
-            Running in a plain browser — the analysis engine is not attached. Launch the desktop app with{' '}
-            <code>npm run app:dev</code> to use it.
-          </div>
-        )}
-        {children}
-      </main>
+      {/*
+        Everything below the header scrolls together inside this one region.
+        The header is not in it, so it spans the whole window rather than
+        stopping short of a reserved scrollbar column — which is what puts the
+        close button in the actual corner. See the note in globals.css.
+      */}
+      <div className="scroller">
+        <main className="container body">
+          {bridge === false && (
+            <div className="banner warn">
+              Running in a plain browser — the analysis engine is not attached. Launch the desktop app with{' '}
+              <code>npm run app:dev</code> to use it.
+            </div>
+          )}
+          {children}
+        </main>
 
-      <footer className="ftr">
-        <div className="container ftr-in">
-          <span>{buildLabel(info)}</span>
-          <span>Educational tool. Backtested results are not a forecast and nothing here is financial advice.</span>
-        </div>
-      </footer>
+        <footer className="ftr">
+          <div className="container ftr-in">
+            <span>{buildLabel(info)}</span>
+            <span>Educational tool. Backtested results are not a forecast and nothing here is financial advice.</span>
+          </div>
+        </footer>
+      </div>
 
       <style jsx>{`
         .hdr {
           height: var(--hh);
-          position: sticky;
-          top: 0;
+          flex: 0 0 auto;
           z-index: 50;
           display: flex;
           align-items: center;
-          /* Opaque while it doubles as the title bar: a translucent strip would
-             let the page show through the area the OS paints its buttons on. */
+          /* The containing block for the window buttons, which are positioned
+             against the header's own edges rather than the viewport's. */
+          position: relative;
+          /* Opaque because this strip is the title bar: the content scrolling
+             underneath must not show through it. */
           background: var(--bg);
           border-bottom: 1px solid var(--b1);
           padding-left: var(--wc-left, 0px);
@@ -229,33 +239,85 @@ export default function Shell({ title, children, right }) {
           height: calc(var(--hh) - 1px);
           display: flex;
         }
+        /* Two things are true at once here, and they pull in opposite
+           directions. The corner has to stay a target: with the window
+           maximised, throwing the pointer at the top right and clicking closes
+           the app without aiming, because the button runs into the very last
+           pixel — an edge is an infinitely tall target, which is the whole
+           reason OS chrome puts Close there. But a bare full-bleed cell reads
+           as OS chrome, and next to the theme toggle's pill it looked like two
+           unrelated pieces of UI met at the corner.
+
+           So the button keeps its full-height box out to the edge and only the
+           *pill* is inset, drawn by ::before. It floats; the hit area does
+           not. */
         .wcb {
-          width: 46px;
+          position: relative;
+          width: 40px;
           height: 100%;
-          display: flex;
-          align-items: center;
-          justify-content: center;
+          display: grid;
+          place-items: center;
+          padding: 0;
           background: transparent;
           border: 0;
           color: var(--fg-2);
           cursor: pointer;
-          transition: background 0.12s, color 0.12s;
+          transition: color 0.14s;
+        }
+        .wcb::before {
+          content: '';
+          position: absolute;
+          left: 4px;
+          right: 4px;
+          /* 30px, matching the theme toggle beside it. */
+          top: calc(50% - 15px);
+          height: 30px;
+          border-radius: var(--radius);
+          /* At rest the pill is the header it sits on — only the glyph shows.
+             The transparent border is not decoration: it holds the box metrics
+             so nothing shifts by a pixel when the hover border appears. */
+          background: transparent;
+          border: 1px solid transparent;
+          transition: background 0.14s, border-color 0.14s;
+        }
+        /* The pill is a positioned pseudo-element, so it paints over in-flow
+           content; the glyph has to be positioned too to stay on top of it. */
+        .wcb > svg {
+          position: relative;
+        }
+        /* Close is wider so its box reaches the corner, while its pill keeps a
+           margin from the window edge to match the gaps between the others.
+           The padding matters: place-items centres the glyph in the content
+           box, so without it the X sits at 24 while its pill is centred on 20 —
+           off by 4px, which is plainly visible at this size. */
+        .wcb.close {
+          width: 48px;
+          padding-right: 8px;
+        }
+        .wcb.close::before {
+          right: 12px;
         }
         .wcb:hover {
-          background: var(--s3);
           color: var(--fg);
         }
-        .wcb:active {
+        .wcb:hover::before {
+          background: var(--s3);
+          border-color: var(--b2);
+        }
+        .wcb:active::before {
           background: var(--s4);
         }
         /* Windows' own close-button red, which reads the same in both themes. */
         .wcb.close:hover {
-          background: #c42b1c;
           color: #fff;
         }
-        .wcb.close:active {
+        .wcb.close:hover::before {
+          background: #c42b1c;
+          border-color: #c42b1c;
+        }
+        .wcb.close:active::before {
           background: #b7261a;
-          color: #fff;
+          border-color: #b7261a;
         }
         .brand {
           display: flex;
@@ -311,9 +373,21 @@ export default function Shell({ title, children, right }) {
           background: var(--s3);
           color: var(--fg);
         }
+        .scroller {
+          flex: 1;
+          /* Without this a flex child refuses to shrink below its content and
+             the region never scrolls — it just grows the window instead. */
+          min-height: 0;
+          overflow-y: auto;
+          display: flex;
+          flex-direction: column;
+        }
         .body {
           padding: 18px 20px 50px;
-          min-height: calc(100vh - var(--hh) - 46px);
+          /* Grows to push the footer to the bottom on short pages. This used to
+             be a min-height of 100vh less the header and footer, which had to be
+             kept in step with both by hand. */
+          flex: 1 0 auto;
         }
         .ftr {
           border-top: 1px solid var(--b1);

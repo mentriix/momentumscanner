@@ -124,8 +124,19 @@ html.light {
 }
 
 html,
-body {
+body,
+/* Next renders the entire app inside this div. The frame has to be declared on
+   it as well, or the header and the scrolling region are laid out by a plain
+   block box in between: the scroller never gets a height to overflow, so it
+   silently stops scrolling and body's `overflow: hidden` clips whatever did not
+   fit. It only shows on a window short enough for a page to run past it. */
+#__next {
   height: 100%;
+}
+
+#__next {
+  display: flex;
+  flex-direction: column;
 }
 
 /* Every type size in the app is in rem and every bit of spacing is in px, so
@@ -136,6 +147,16 @@ html {
   font-size: 17px;
 }
 
+/* The page itself does not scroll. It used to, with `overflow-y: scroll` to
+   stop the track appearing and disappearing between pages — but that reserved a
+   10px column down the right edge of the window for the whole height, beside a
+   header that could never reach past it. The window's top-right corner belonged
+   to a scrollbar rather than to the close button.
+
+   A desktop window is a fixed frame, so lay it out as one: header, then a
+   scrolling region under it. Nothing reserves anything, the header spans the
+   full width, and the only scrollbar left is inside the content where it
+   belongs. */
 body {
   background: var(--bg);
   color: var(--fg);
@@ -143,7 +164,9 @@ body {
   font-size: 0.88rem;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
-  overflow-y: scroll;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 a {
@@ -298,13 +321,11 @@ html.theme-swap *::after {
 }
 
 /* ── Scrollbars ───────────────────────────────────────────────────────────
-   `body` reserves a track permanently, so the right edge of the window carries
-   a 10px column for its whole height. Chromium paints scrollbars outside the
-   view transition's snapshot and repaints them on its own schedule, so any
-   theme-dependent colour here is a surface that cannot be kept in step with the
-   page: measured against the rest of the window it ran up to 28% of the fade
-   behind, for the whole fade, in a full-height strip beside content that was
-   crossing correctly.
+   Chromium paints scrollbars outside the view transition's snapshot and
+   repaints them on its own schedule, so any theme-dependent colour here is a
+   surface that cannot be kept in step with the page: measured against the rest
+   of the window it ran up to 28% of the fade behind, for the whole fade, in a
+   full-height strip beside content that was crossing correctly.
 
    The fix is to leave the scrollbar no colour of its own to get wrong. The
    track is transparent, so it *is* the page. The thumb is one translucent grey

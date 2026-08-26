@@ -15,8 +15,10 @@ const { contextBridge, ipcRenderer, webFrame } = require('electron');
  * Reserve room for the window buttons before the first paint.
  *
  * macOS keeps the OS traffic lights on the left; everywhere else the app draws
- * its own three on the right, pinned to the header's edge, and 146px is their
- * width plus a gutter. Doing this here rather than from `app:info` matters
+ * its own three on the right, pinned to the header's edge. They span 128px, and
+ * the reserve is 146 so the gap left of them is wide enough to read the theme
+ * toggle as a separate control rather than a fourth window button. Doing this
+ * here rather than from `app:info` matters
  * because that is an async IPC round trip which only resolves once the window
  * is on screen — the header would lay out with no reserve for the first few
  * frames, paint its controls under the buttons, and then jump.
