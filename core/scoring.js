@@ -17,7 +17,7 @@ import { paths } from './config.js';
 import { ramp, clamp, round } from './util.js';
 import { trendTemplate } from './indicators.js';
 import { STATE } from './patterns/common.js';
-import { predictR, starsForR, explain } from './backtest/model.js';
+import { predictR, starsForR, explain, uncoveredFactors } from './backtest/model.js';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Dimension weights
@@ -59,7 +59,7 @@ export function activeWeights() {
  * @param {number} ctx.regimeScore 0-100
  * @returns {{total:number, parts:object, features:object}}
  */
-export function scoreSetup({ s, ind, i, setup, rsRank = 50, regimeScore = 50 }) {
+export function scoreSetup({ s, ind, i, setup, rsRank = 50, regimeScore = 50, weights = null }) {
   const c = s.c[i];
   const adr = ind.adr20[i];
   const tt = trendTemplate(s, ind, i);
@@ -126,9 +126,13 @@ export function scoreSetup({ s, ind, i, setup, rsRank = 50, regimeScore = 50 }) 
   const regime = regimeScore;
 
   const parts = { pattern, rs, trend, volume, volatility, risk, proximity, liquidity, regime };
-  const weights = activeWeights();
+  // A caller may pin the weight vector. The backtester does, so that a run is a
+  // function of its data and its rules and nothing else — reading the fitted
+  // weights off disk here is what let one calibration decide which trades the
+  // next backtest would even generate.
+  const w = weights ?? activeWeights();
   let total = 0;
-  for (const k in weights) total += clamp(parts[k] ?? 0, 0, 100) * weights[k];
+  for (const k in w) total += clamp(parts[k] ?? 0, 0, 100) * w[k];
 
   // Hard penalties for things no weighting should be allowed to paper over.
   if (setup.state === STATE.EXTENDED) total *= 0.55;
@@ -210,10 +214,28 @@ export function clearCalibrationCache() {
  *
  * `row` carries the features the model reads (setup, state, regime, features).
  */
-export function starsFor(score, setupType = null, row = null) {
-  const cal = loadCalibration();
+export function starsFor(score, setupType = null, row = null, calibration = undefined) {
+  // `undefined` means "read the file"; an explicit null means "no calibration",
+  // which is what the backtester passes so its output cannot depend on state
+  // left behind by a previous calibration of the same data.
+  const cal = calibration === undefined ? loadCalibration() : calibration;
 
   if (cal?.model?.adopt && row) {
+    // A row the model has no observation for is not a low rating — it is not a
+    // rating at all. Pocket Pivot produced zero backtested trades, and the old
+    // code turned that silence into "+0.118R modelled, 4 stars" because a
+    // missing bucket simply contributed no lift. Refusing here is what makes
+    // the difference visible to the user.
+    const uncovered = uncoveredFactors(row, cal.model);
+    if (uncovered.length) {
+      return {
+        stars: null,
+        source: 'unmeasured',
+        cuts: cal.model.starCuts,
+        expectedR: null,
+        uncovered,
+      };
+    }
     const expectedR = predictR(row, cal.model);
     if (Number.isFinite(expectedR)) {
       return {
@@ -227,11 +249,14 @@ export function starsFor(score, setupType = null, row = null) {
 
   let cuts = DEFAULT_STAR_CUTS;
   let source = 'default';
-  if (cal) {
+  // `usable` is false when the bands came out of order on the holdout or barely
+  // separated at all. Version 2 files predate the flag; they were cut and
+  // reported on the same trades, so they are not treated as calibrated either.
+  if (cal && cal.usable) {
     cuts = cal.starCuts;
     source = 'calibrated';
     const byType = cal.byType?.[setupType];
-    if (byType?.starCuts && byType.samples >= 60) {
+    if (byType?.starCuts && byType.samples >= 60 && byType.monotonic) {
       cuts = byType.starCuts;
       source = 'calibrated:type';
     }
@@ -243,6 +268,38 @@ export function starsFor(score, setupType = null, row = null) {
 }
 
 /**
+ * Whether a star rating rests on measured outcomes.
+ *
+ * `Stars` in the UI treated only `model` as calibrated, so a real backtest-
+ * derived score cut rendered hollow and told the user to go and run the
+ * backtest they had already run — while the page banner, using a different
+ * test, stayed silent. One predicate now answers for both.
+ */
+export const STAR_SOURCE = {
+  model: { calibrated: true, label: 'measured expected return' },
+  'calibrated:type': { calibrated: true, label: 'score bands measured for this setup' },
+  calibrated: { calibrated: true, label: 'score bands measured across all setups' },
+  default: { calibrated: false, label: 'uncalibrated — a formula, not a measurement' },
+  unmeasured: { calibrated: false, label: 'no historical trades for this setup or state' },
+};
+
+export const isCalibratedSource = (source) => Boolean(STAR_SOURCE[source]?.calibrated);
+
+/**
+ * Whether the ratings currently being issued rest on measured outcomes.
+ *
+ * The scanner used to answer this with `Boolean(loadCalibration())` — the mere
+ * existence of a file — while `starsFor` was independently deciding the file
+ * was not good enough to use. The page then stayed quiet about ratings its own
+ * stars were labelling uncalibrated.
+ */
+export function isCalibrated() {
+  const cal = loadCalibration();
+  if (!cal) return false;
+  return Boolean(cal.model?.adopt || cal.usable);
+}
+
+/**
  * Historical performance of a star band. When the evidence model is in force
  * these are holdout numbers — trades the model never saw while being fitted.
  * Returns null when the app has no backtest to speak from.
@@ -250,7 +307,9 @@ export function starsFor(score, setupType = null, row = null) {
 export function starStats(stars, setupType = null) {
   const cal = loadCalibration();
   if (!cal) return null;
+  if (stars == null) return null; // unmeasured: there is no band to quote
   if (cal.model?.adopt) return cal.model.starStats?.[stars] ?? null;
+  if (!cal.usable) return null;   // bands exist but do not measure anything
   const byType = setupType ? cal.byType?.[setupType]?.stars?.[stars] : null;
   return byType ?? cal.stars?.[stars] ?? null;
 }

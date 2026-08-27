@@ -16,6 +16,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { defaultFilters } from './filters.js';
 
 let ROOT = null;
 
@@ -80,41 +81,56 @@ export const DEFAULT_SETTINGS = {
   concurrency: 24,
   batchDelayMs: 60,
 
-  // Scan defaults
-  scan: {
-    minADR: 3,
-    minRS: 70,
-    requireTrendTemplate: false,
-    minStars: 3,
-    states: ['IMMINENT', 'TRIGGERED', 'FORMING'],
-    setups: ['VCP', 'FLAT_BASE', 'CUP_HANDLE', 'HTF', 'EP', 'MA_PULLBACK', 'POCKET_PIVOT', 'INSIDE_COIL'],
-    maxRiskPct: 12,          // reject setups whose stop is further than this from the pivot
-  },
+  // Scan defaults — see core/filters.js. Defined once so the scanner UI, the
+  // CLI and this file cannot drift apart the way they had.
+  scan: defaultFilters(),
 };
 
 let _settings = null;
 
+/** Set when settings.json existed but could not be parsed, so the UI can say so. */
+let _settingsCorrupt = false;
+export const settingsWereCorrupt = () => _settingsCorrupt;
+
 export function getSettings() {
   if (_settings) return _settings;
-  try {
-    const raw = JSON.parse(fs.readFileSync(paths.settings, 'utf8'));
-    _settings = deepMerge(structuredClone(DEFAULT_SETTINGS), raw);
-  } catch {
-    _settings = structuredClone(DEFAULT_SETTINGS);
-  }
+  const read = readJsonSafe(paths.settings, null);
+  _settingsCorrupt = Boolean(read.corrupt);
+  _settings = read.value
+    ? deepMerge(structuredClone(DEFAULT_SETTINGS), read.value)
+    : structuredClone(DEFAULT_SETTINGS);
   return _settings;
 }
 
 export function saveSettings(patch) {
-  const next = deepMerge(getSettings(), patch ?? {});
+  const clean = scrubRedacted(patch ?? {});
+  const next = deepMerge(getSettings(), clean);
   _settings = next;
-  fs.writeFileSync(paths.settings, JSON.stringify(next, null, 2));
+  writeJsonAtomic(paths.settings, next);
   return next;
+}
+
+/**
+ * Drop any API key that came back as the redaction placeholder.
+ *
+ * The renderer is shown bullets instead of key material, so a settings form
+ * that saves without the user retyping would otherwise write the bullets over
+ * the real credential. An unchanged field means "leave it alone".
+ */
+function scrubRedacted(patch) {
+  if (!patch?.apiKeys) return patch;
+  const apiKeys = {};
+  for (const [k, v] of Object.entries(patch.apiKeys)) {
+    if (v === REDACTED) continue;
+    apiKeys[k] = v;
+  }
+  return { ...patch, apiKeys };
 }
 
 export function resetSettings() {
   _settings = structuredClone(DEFAULT_SETTINGS);
-  fs.writeFileSync(paths.settings, JSON.stringify(_settings, null, 2));
+  _settingsCorrupt = false;
+  writeJsonAtomic(paths.settings, _settings);
   return _settings;
 }
 
@@ -127,6 +143,62 @@ function deepMerge(base, patch) {
     }
   }
   return base;
+}
+
+/**
+ * The string a redacted key is shown as. Defined here so the worker and the
+ * settings screen agree, and so `saveSettings` can recognise it coming back.
+ */
+export const REDACTED = '\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022';
+
+/**
+ * Write JSON the way the bar store already writes bars: to a temporary file,
+ * flushed, then renamed over the target.
+ *
+ * Only bars had this. settings.json, meta.json, ui-prefs.json, universe.json
+ * and saved backtest runs were plain writeFileSync, and every reader of those
+ * catches a parse failure and silently substitutes a default — so a crash or a
+ * full disk mid-write did not produce an error, it produced an app that had
+ * quietly forgotten the user's API keys and reset the provider chain.
+ */
+export function writeJsonAtomic(file, value, { pretty = true } = {}) {
+  const tmp = `${file}.tmp`;
+  const fd = fs.openSync(tmp, 'w');
+  try {
+    fs.writeFileSync(fd, pretty ? JSON.stringify(value, null, 2) : JSON.stringify(value));
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmp, file);
+  return file;
+}
+
+/**
+ * Read JSON, distinguishing "not there yet" from "there but broken".
+ *
+ * The difference matters: the first is normal on a fresh install, the second
+ * means data was lost and the user should be told rather than quietly handed
+ * defaults. The damaged file is preserved with a .corrupt suffix so it can be
+ * inspected instead of being overwritten by the next successful write.
+ */
+export function readJsonSafe(file, fallback = null) {
+  let raw;
+  try {
+    raw = fs.readFileSync(file, 'utf8');
+  } catch {
+    return { value: fallback, missing: true, corrupt: false };
+  }
+  try {
+    return { value: JSON.parse(raw), missing: false, corrupt: false };
+  } catch (err) {
+    try {
+      fs.copyFileSync(file, `${file}.corrupt`);
+    } catch {
+      /* best effort */
+    }
+    return { value: fallback, missing: false, corrupt: true, error: err.message };
+  }
 }
 
 export const USER_AGENT =

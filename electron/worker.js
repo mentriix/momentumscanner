@@ -18,8 +18,8 @@ import { parentPort, workerData } from 'node:worker_threads';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { setDataRoot, paths, getSettings, saveSettings, resetSettings } from '../core/config.js';
-import { syncHistory, storeStatus, selectSymbols, rankByLiquidity, pruneStore } from '../core/sync.js';
+import { setDataRoot, paths, getSettings, saveSettings, resetSettings, writeJsonAtomic, REDACTED } from '../core/config.js';
+import { syncHistory, storeStatus, selectSymbols, rankByLiquidity, pruneStore, validateStore } from '../core/sync.js';
 import { runScan, symbolDetail } from '../core/scanner.js';
 import { runBacktest } from '../core/backtest/engine.js';
 import { mineEdges } from '../core/backtest/edge.js';
@@ -40,20 +40,22 @@ const METHODS = {
   status: () => ({
     store: storeStatus(),
     calibration: summarizeCalibration(readCalibration()),
-    settings: getSettings(),
+    settings: redactSettings(getSettings()),
     detectors: DETECTORS.map((d) => ({ id: d.id, label: d.label })),
     states: Object.values(STATE),
     providers: PROVIDER_INFO,
     dataDir: paths.bars,
   }),
 
-  getSettings: () => getSettings(),
+  // The renderer never receives key material. It only needs to know which
+  // providers are configured, and it can set a key without reading one back.
+  getSettings: () => redactSettings(getSettings()),
   saveSettings: (patch) => {
     const next = saveSettings(patch);
     clearDatasetCache();
-    return next;
+    return redactSettings(next);
   },
-  resetSettings: () => resetSettings(),
+  resetSettings: () => redactSettings(resetSettings()),
 
   listBacktests: () => {
     try {
@@ -99,7 +101,7 @@ const METHODS = {
   },
 
   putPrefs: (all) => {
-    fs.writeFileSync(paths.uiPrefs, JSON.stringify(all ?? {}, null, 2));
+    writeJsonAtomic(paths.uiPrefs, all ?? {});
     return true;
   },
 
@@ -111,10 +113,10 @@ const METHODS = {
     return { symbols: u.length };
   },
 
-  sync: async (args, emit) => {
-    const opts = { full: Boolean(args?.full), onProgress: emit };
+  sync: async (args, emit, signal) => {
+    const opts = { full: Boolean(args?.full), onProgress: emit, signal };
     if (args?.limit) {
-      const sel = await selectSymbols({ onProgress: emit });
+      const sel = await selectSymbols({ onProgress: emit, signal });
       opts.selected = sel.selected;
       opts.symbols = rankByLiquidity(sel.selected)
         .slice(0, args.limit)
@@ -125,14 +127,35 @@ const METHODS = {
     return res;
   },
 
+  /**
+   * Stop a running job.
+   *
+   * `runBacktest` and `syncHistory` both check `opts.signal?.aborted` at their
+   * loop boundaries, and the engine even reports `aborted` in its result — but
+   * nothing ever constructed a controller, so every one of those checks was
+   * dead code and a 2,462-symbol sync could not be stopped once started.
+   */
+  cancel: (args) => {
+    const id = args?.id;
+    const ctl = inFlight.get(id);
+    if (!ctl) return { cancelled: false, reason: 'no such job' };
+    ctl.abort();
+    return { cancelled: true };
+  },
+
+  /** Which jobs are running, so the UI can offer to stop them. */
+  jobs: () => [...inFlight.keys()],
+
+  validateStore: (args, emit) => validateStore({ onProgress: emit }),
+
   scan: (args, emit) => runScan({ ...(args ?? {}), onProgress: emit }),
 
   detail: (args) => symbolDetail(String(args?.symbol ?? '').toUpperCase(), { bars: args?.bars ?? 260 }),
 
-  backtest: (args, emit) => {
-    const res = runBacktest({ ...(args ?? {}), onProgress: emit });
+  backtest: (args, emit, signal) => {
+    const res = runBacktest({ ...(args ?? {}), onProgress: emit, signal });
     const name = sanitize(args?.save || `run-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '')}`);
-    fs.writeFileSync(path.join(paths.backtests, `${name}.json`), JSON.stringify(res));
+    writeJsonAtomic(path.join(paths.backtests, `${name}.json`), res, { pretty: false });
     // Trades are large; the renderer only needs the summary plus a sample.
     return { name, meta: res.meta, stats: res.stats, curve: res.portfolio.curve, sampleTrades: res.trades.slice(0, 400) };
   },
@@ -177,6 +200,30 @@ function sanitize(name) {
   return String(name ?? 'run').replace(/[^A-Za-z0-9._-]/g, '_');
 }
 
+/**
+ * Settings with the key material replaced by a boolean.
+ *
+ * `status` and `getSettings` used to hand the renderer the whole object,
+ * apiKeys included, on every status poll — readable from DevTools (F12 is bound
+ * in main.js) and from any third-party code that ever lands in the UI bundle.
+ * The settings screen needs to know whether a key is set, not what it is, and a
+ * key is written through saveSettings without ever being read back.
+ */
+function redactSettings(settings) {
+  const apiKeys = {};
+  for (const [k, v] of Object.entries(settings.apiKeys ?? {})) apiKeys[k] = v ? REDACTED : '';
+  return { ...settings, apiKeys, apiKeysSet: Object.fromEntries(Object.entries(settings.apiKeys ?? {}).map(([k, v]) => [k, Boolean(v)])) };
+}
+
+/** Strip anything that could carry a secret out of an error before it leaves the worker. */
+function scrubError(err) {
+  const redact = (s) =>
+    String(s ?? '')
+      .replace(/([?&](?:apiKey|apikey|token|key)=)[^&\s]+/gi, '$1REDACTED')
+      .replace(/(Token\s+)\S+/gi, '$1REDACTED');
+  return { message: redact(err?.message ?? String(err)), stack: redact(err?.stack) };
+}
+
 function loadRun(name) {
   const dir = paths.backtests;
   let file;
@@ -209,6 +256,9 @@ function summarizeCalibration(cal) {
 
 // ─────────────────────────────────────────────────────────────────────────────
 
+/** Abort controllers for jobs currently running, keyed by request id. */
+const inFlight = new Map();
+
 parentPort.on('message', async (msg) => {
   const { id, method, args } = msg ?? {};
   const fn = METHODS[method];
@@ -226,11 +276,18 @@ parentPort.on('message', async (msg) => {
     parentPort.postMessage({ id, type: 'progress', payload });
   };
 
+  const controller = new AbortController();
+  inFlight.set(id, controller);
   try {
-    const result = await fn(args, emit);
+    const result = await fn(args, emit, controller.signal);
     parentPort.postMessage({ id, type: 'result', payload: result ?? null });
   } catch (err) {
-    parentPort.postMessage({ id, type: 'error', message: err?.message ?? String(err), stack: err?.stack });
+    // Polygon puts its key in the query string, so a URL reaching an error
+    // message would carry the credential with it into the renderer.
+    const safe = scrubError(err);
+    parentPort.postMessage({ id, type: 'error', message: safe.message, stack: safe.stack });
+  } finally {
+    inFlight.delete(id);
   }
 });
 

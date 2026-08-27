@@ -11,9 +11,9 @@
  */
 
 import { loadDataset, getRegime, indicatorsFor, rsRanksAt, latestDay, lastIndexAtOrBefore } from './dataset.js';
-import { detectAll, DETECTOR_IDS } from './patterns/detectors.js';
+import { detectAll, DETECTOR_IDS, resetDetectorErrors, detectorErrorSummary } from './patterns/detectors.js';
 import { STATE } from './patterns/common.js';
-import { scoreSetup, starsFor, starStats, loadCalibration, explainStars } from './scoring.js';
+import { scoreSetup, starsFor, starStats, isCalibrated, explainStars } from './scoring.js';
 import { describeRegime } from './regime.js';
 import { getSettings } from './config.js';
 import { round, epochDayToISO } from './util.js';
@@ -69,9 +69,13 @@ export function runScan(opts = {}) {
   const maxRisk = cfg.maxRiskPct > 0 ? cfg.maxRiskPct : Infinity;
 
   const rows = [];
-  const counts = { examined: 0, withSetup: 0, filtered: 0 };
+  const counts = { examined: 0, withSetup: 0, filtered: 0, stale: 0, unmeasured: 0 };
   const byState = {};
   const byType = {};
+  // Per-row bar dates, so the header can report what the scan actually saw
+  // rather than the newest bar anywhere in the store.
+  const rowDays = new Map();
+  resetDetectorErrors();
 
   for (const [symbol, s] of data.series) {
     if (wantExchange && exchangeOf.get(symbol) !== wantExchange) continue;
@@ -79,6 +83,13 @@ export function runScan(opts = {}) {
     const i = lastIndexAtOrBefore(s, day);
     if (i < 210) continue; // need enough history for MA200 and a 52-week high
     counts.examined++;
+
+    // How far behind this symbol is. A symbol whose sync failed keeps its old
+    // bars and used to be scanned against them silently, under a header that
+    // claimed today's date — measured before the fix, 1,711 of 2,462 rows were
+    // a session old with nothing on screen saying so.
+    const barLag = day - s.t[i];
+    if (barLag > 0) counts.stale++;
 
     const price = s.c[i];
     if (price < minPx || price > maxPx) continue;
@@ -114,16 +125,25 @@ export function runScan(opts = {}) {
         features: scored.features,
       };
       const { stars, source, expectedR } = starsFor(scored.total, setup.type, modelRow);
-      if (stars < minStars) continue;
+      // A null rating means the calibration has no observations for this setup
+      // or state. That is not a low rating and must not be filtered as one —
+      // the row is shown, flagged as unmeasured.
+      if (stars != null && stars < minStars) continue;
 
       const stats = starStats(stars, setup.type);
       const rr = estimateRR(setup, ind, i);
+
+      if (stars == null) counts.unmeasured++;
+      rowDays.set(s.t[i], (rowDays.get(s.t[i]) ?? 0) + 1);
 
       rows.push({
         symbol,
         name: nameOf.get(symbol) ?? symbol,
         exchange: exchangeOf.get(symbol) ?? '',
         date: epochDayToISO(s.t[i]),
+        // Sessions between this row's bar and the scan day. Non-zero means the
+        // row is showing an older close than the header date.
+        barLagDays: barLag,
         setup: setup.type,
         state: setup.state,
         stars,
@@ -162,24 +182,55 @@ export function runScan(opts = {}) {
   // Rank: breaking out now first, then imminent, then forming; stars and score
   // break ties within each state.
   const stateOrder = { TRIGGERED: 0, IMMINENT: 1, FORMING: 2, EXTENDED: 3 };
+  // An unmeasured row has no rating, so it sorts below every rated one rather
+  // than falling through a NaN comparison to wherever the score puts it.
+  const starKey = (r) => (r.stars == null ? -1 : r.stars);
   rows.sort(
     (a, b) =>
       stateOrder[a.state] - stateOrder[b.state] ||
-      b.stars - a.stars ||
+      starKey(b) - starKey(a) ||
       b.score - a.score,
   );
 
   counts.filtered = rows.length;
 
+  // The date most rows are actually on, which is not always the newest bar in
+  // the store. Reporting the maximum made a scan look current when two thirds
+  // of it was a session behind.
+  let modalDay = day;
+  let modalCount = 0;
+  for (const [d, n] of rowDays) {
+    if (n > modalCount) {
+      modalCount = n;
+      modalDay = d;
+    }
+  }
+
+  const detectorErrors = detectorErrorSummary();
+
   return {
     rows,
-    asOf: epochDayToISO(day),
-    asOfDay: day,
+    asOf: epochDayToISO(modalDay),
+    asOfDay: modalDay,
+    // The day the scan was requested for, when it differs from what the rows
+    // could deliver.
+    requestedDay: day,
+    requestedAsOf: epochDayToISO(day),
+    mixedDates: rowDays.size > 1,
+    dateSpread: Object.fromEntries([...rowDays].sort((a, b) => b[0] - a[0]).map(([d, n]) => [epochDayToISO(d), n])),
     regime: regimeInfo,
     counts,
     byState,
     byType,
-    calibrated: Boolean(loadCalibration()),
+    // Non-empty means a detector threw and produced no setups for some symbols.
+    // It used to be swallowed entirely, so a broken detector looked like a
+    // market with no setups of that kind.
+    detectorErrors,
+    // "Calibrated" must mean a rating that rests on measurement, not merely
+    // that a calibration file exists. A file whose bands came out of order on
+    // the holdout leaves every star falling back to the default cuts, and the
+    // page banner has to agree with what the stars themselves are saying.
+    calibrated: isCalibrated(),
     universeSize: data.series.size,
     benchmark: data.benchSymbol,
     elapsedMs: Date.now() - t0,

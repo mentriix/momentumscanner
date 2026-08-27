@@ -231,7 +231,10 @@ export function adx(h, l, c, period = 14) {
   }
 
   const dx = new Float64Array(n).fill(NaN);
-  for (let i = period + 1; i < n; i++) {
+  // Wilder's first smoothed value belongs to bar `period`, where the seed sums
+  // end. Starting the recursion one bar later skipped it and left every value
+  // fractionally behind a reference implementation.
+  for (let i = period; i < n; i++) {
     atrS = atrS - atrS / period + tr[i];
     pS = pS - pS / period + plusDM[i];
     mS = mS - mS / period + minusDM[i];
@@ -245,7 +248,7 @@ export function adx(h, l, c, period = 14) {
   let first = -1;
   let acc = 0;
   let cnt = 0;
-  for (let i = period + 1; i < n; i++) {
+  for (let i = period; i < n; i++) {
     if (Number.isNaN(dx[i])) continue;
     acc += dx[i];
     cnt++;
@@ -276,7 +279,10 @@ export function volumeRatio(v, period = 50) {
   const avg = sma(v, period);
   const n = v.length;
   const out = new Float64Array(n).fill(NaN);
-  for (let i = 1; i < n; i++) out[i] = avg[i - 1] > 0 ? v[i] / avg[i - 1] : NaN;
+  // A zero-volume bar is a hole in the feed, not a session nobody traded. It
+  // used to yield a ratio of 0 and drag the trailing mean down for `period`
+  // bars afterwards; NaN keeps it out of the comparison entirely.
+  for (let i = 1; i < n; i++) out[i] = avg[i - 1] > 0 && v[i] > 0 ? v[i] / avg[i - 1] : NaN;
   return out;
 }
 
@@ -294,7 +300,11 @@ export function upDownVolume(c, v, period = 50) {
       if (c[k] >= c[k - 1]) up += v[k];
       else dn += v[k];
     }
-    out[i] = dn > 0 ? up / dn : 3;
+    // No down-day volume at all in fifty sessions means the window is not
+    // measurable, usually because the feed has holes. Returning a hard 3 here
+    // manufactured a strong accumulation reading out of missing data and fed it
+    // to the evidence model as though it had been observed.
+    out[i] = dn > 0 && up > 0 ? up / dn : NaN;
   }
   return out;
 }

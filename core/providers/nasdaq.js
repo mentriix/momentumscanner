@@ -14,6 +14,7 @@
 
 import { fetchRetry, toEpochDay, epochDayToISO } from '../util.js';
 import { USER_AGENT } from '../config.js';
+import { ADJ } from '../store.js';
 
 const BASE = 'https://api.nasdaq.com/api';
 
@@ -21,6 +22,13 @@ export const id = 'nasdaq';
 export const label = 'Nasdaq public API (no key)';
 export const needsKey = false;
 export const capabilities = { daily: true, quotes: false, bulkDaily: false, intraday: false, fundamentals: true };
+
+/**
+ * These bars are raw exchange prints. `ac` is set equal to `c` because there
+ * is nothing to adjust with, so a series built from them sits on a different
+ * price basis from every other provider's and may not be spliced onto one.
+ */
+export const adjustment = ADJ.NONE;
 
 export const toVendor = (sym) => sym.replace(/\./g, '.');
 

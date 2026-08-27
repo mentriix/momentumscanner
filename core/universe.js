@@ -16,7 +16,7 @@
 
 import fs from 'node:fs';
 import { fetchRetry } from './util.js';
-import { paths, getSettings, USER_AGENT } from './config.js';
+import { paths, getSettings, USER_AGENT, writeJsonAtomic, readJsonSafe } from './config.js';
 import { FALLBACK_UNIVERSE } from './fallbackUniverse.js';
 
 const NASDAQ_TRADER = 'https://www.nasdaqtrader.com/dynamic/SymDir';
@@ -124,8 +124,11 @@ export function parsePipe(text, mapper) {
 export function isCommonStockSymbol(sym) {
   if (!/^[A-Z]{1,5}(\.[A-Z])?$/.test(sym)) return false;
   if (/[$]/.test(sym)) return false;
-  // 5-letter Nasdaq tickers ending in W/R/U/P/Q are warrants/rights/units/
-  // preferreds/bankrupt issues.
+  // 5-letter Nasdaq tickers ending in W/R/U/Q are warrants/rights/units/
+  // bankrupt issues. `P` is deliberately not in the list despite naming
+  // preferreds in the fifth position: it is also the last letter of ordinary
+  // tickers (GRMP, SNCP), and dropping every one of them to catch a class of
+  // security the ETF and test-issue flags already remove is the wrong trade.
   if (sym.length === 5 && /[WRUQ]$/.test(sym)) return false;
   return true;
 }
@@ -147,7 +150,7 @@ function readCache() {
 
 function writeCache(symbols) {
   try {
-    fs.writeFileSync(paths.universe, JSON.stringify({ fetchedAt: Date.now(), symbols }));
+    writeJsonAtomic(paths.universe, { fetchedAt: Date.now(), symbols }, { pretty: false });
   } catch (err) {
     console.warn('[universe] cache write failed:', err.message);
   }

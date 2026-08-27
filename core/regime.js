@@ -106,7 +106,7 @@ export function buildRegimeTimeline(bench, breadthPct = null) {
  * @param {Int32Array} refT               reference bar days
  * @param {number} period                 moving-average length
  */
-export function computeBreadth(seriesMap, refT, period = 50) {
+export function computeBreadth(seriesMap, refT, period = 50, { maxStaleDays = 7 } = {}) {
   const n = refT.length;
   const above = new Float64Array(n);
   const total = new Float64Array(n);
@@ -127,6 +127,10 @@ export function computeBreadth(seriesMap, refT, period = 50) {
     for (let i = 0; i < n; i++) {
       while (j + 1 < s.n && s.t[j + 1] <= refT[i]) j++;
       if (s.t[j] > refT[i]) continue;
+      // Once a symbol's data ends — delisted, halted, or simply failed to sync
+      // — `j` pins at its final bar and it kept casting the same above/below
+      // vote for every later day, forever. Let it expire.
+      if (refT[i] - s.t[j] > maxStaleDays) continue;
       const m = ma[j];
       if (!(m > 0)) continue;
       total[i]++;

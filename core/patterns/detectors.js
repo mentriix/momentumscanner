@@ -555,6 +555,25 @@ export const DETECTOR_LABEL = Object.fromEntries(DETECTORS.map((d) => [d.id, d.l
  * Run every enabled detector at bar i and return the setups found, best first.
  * @param {string[]|null} enabled ids to run, or null for all
  */
+/**
+ * Detector exceptions, counted per detector id.
+ *
+ * Swallowing a throw is right — one malformed series must not take down a scan
+ * of several thousand symbols — but swallowing it silently is not. A detector
+ * that threw on every bar of every symbol produced a scan reporting zero setups
+ * of that type and looked completely healthy. The scanner reads this and says
+ * so.
+ */
+export const detectorErrors = new Map();
+
+export function resetDetectorErrors() {
+  detectorErrors.clear();
+}
+
+export function detectorErrorSummary() {
+  return Object.fromEntries(detectorErrors);
+}
+
 export function detectAll(s, ind, i, enabled = null) {
   const out = [];
   for (const d of DETECTORS) {
@@ -564,6 +583,7 @@ export function detectAll(s, ind, i, enabled = null) {
       setup = d.fn(s, ind, i);
     } catch {
       setup = null; // a malformed series must never take down a whole scan
+      detectorErrors.set(d.id, (detectorErrors.get(d.id) ?? 0) + 1);
     }
     if (setup && Number.isFinite(setup.pivot) && setup.pivot > 0 && setup.stop > 0 && setup.stop < setup.pivot) {
       out.push(setup);

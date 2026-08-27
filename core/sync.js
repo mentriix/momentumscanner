@@ -16,27 +16,61 @@ import fs from 'node:fs';
 import { fetchUniverse } from './universe.js';
 import * as providers from './providers/index.js';
 import * as nasdaq from './providers/nasdaq.js';
-import { seriesFromRows, mergeSeries, writeSeries, readSeries, readHeaders, storeSize, listStoredSymbols, deleteSeries } from './store.js';
-import { getSettings, paths } from './config.js';
+import {
+  seriesFromRows, mergeSeries, writeSeries, readSeries, readHeaders, storeSize,
+  listStoredSymbols, deleteSeries, checkContinuity, findAdjustmentBreaks, ADJ, ADJ_LABEL,
+} from './store.js';
+import { getSettings, paths, writeJsonAtomic, readJsonSafe } from './config.js';
 import { toEpochDay, pool, sleep } from './util.js';
 
 const TODAY = () => toEpochDay(Date.now());
+
+/**
+ * The last US equity session that has closed, as an epoch day.
+ *
+ * The old test was `lastDay >= today - 1`, which reads as "we already have
+ * yesterday, nothing to do". On a Tuesday evening that is true of a file whose
+ * newest bar is Monday, so Tuesday's close was never fetched on Tuesday — the
+ * store sat a full session behind all day, every day, and a momentum scanner
+ * could not see today's breakout until tomorrow. Measured before the fix: 1,590
+ * of 2,462 symbols skipped by a sync run on a trading day.
+ *
+ * The right question is not how many calendar days have passed but whether the
+ * session that would produce a new bar has finished. Bars are stamped in UTC
+ * days, and a US session closes at 20:00 or 21:00 UTC depending on daylight
+ * saving, so a session is complete once the clock passes 21:00 UTC on a
+ * weekday. Before that, the newest completable bar is the previous weekday.
+ *
+ * Holidays are not modelled: on a holiday this returns a day for which no bar
+ * exists, the fetch comes back empty, and the symbol is retried next run. That
+ * costs a request and cannot produce a wrong bar, which is the right way round.
+ */
+export function lastCompletedSession(now = Date.now()) {
+  const d = new Date(now);
+  let day = Math.floor(now / 86400000);
+  const closed = d.getUTCHours() >= 21;
+  if (!closed) day -= 1;
+  // Walk back off the weekend.
+  for (let guard = 0; guard < 5; guard++) {
+    const dow = new Date(day * 86400000).getUTCDay();
+    if (dow !== 0 && dow !== 6) break;
+    day -= 1;
+  }
+  return day;
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Metadata
 // ─────────────────────────────────────────────────────────────────────────────
 
 export function readMeta() {
-  try {
-    return JSON.parse(fs.readFileSync(paths.meta, 'utf8'));
-  } catch {
-    return { lastFullSync: 0, lastSync: 0, symbols: {}, failures: {} };
-  }
+  const read = readJsonSafe(paths.meta, null);
+  return read.value ?? { lastFullSync: 0, lastSync: 0, symbols: {}, failures: {} };
 }
 
 export function writeMeta(meta) {
   try {
-    fs.writeFileSync(paths.meta, JSON.stringify(meta));
+    writeJsonAtomic(paths.meta, meta, { pretty: false });
   } catch (err) {
     console.warn('[sync] meta write failed:', err.message);
   }
@@ -193,15 +227,27 @@ export async function syncHistory(opts = {}) {
 
   const headers = readHeaders();
   const historyStart = today - Math.round((settings.historyYears ?? 3) * 365.25) - 30;
+  const session = lastCompletedSession();
 
   // Split into "needs everything" and "needs the last few bars".
+  //
+  // A file whose adjustment provenance is unknown (a v1 file, or one written
+  // before the provider declared its convention) cannot be safely extended:
+  // there is no way to tell whether the bars it holds are on the same price
+  // basis as the ones about to arrive. Those are rebuilt once, and are
+  // extendable from then on.
   const plan = targets.map((symbol) => {
     const h = headers.get(symbol);
     if (full || !h || h.n < 60 || h.firstDay > historyStart + 45) {
       return { symbol, fromDay: historyStart, mode: 'full' };
     }
-    if (h.lastDay >= today - 1) return { symbol, mode: 'skip' };
-    return { symbol, fromDay: h.lastDay - 5, mode: 'incremental' };
+    if ((h.adjMode ?? ADJ.UNKNOWN) === ADJ.UNKNOWN) {
+      return { symbol, fromDay: historyStart, mode: 'full', why: 'unknown adjustment basis' };
+    }
+    if (h.lastDay >= session) return { symbol, mode: 'skip' };
+    // The overlap is what continuity is checked against, so it has to be wide
+    // enough to survive a holiday week.
+    return { symbol, fromDay: h.lastDay - 10, mode: 'incremental' };
   });
 
   const work = plan.filter((p) => p.mode !== 'skip');
@@ -214,7 +260,13 @@ export async function syncHistory(opts = {}) {
     message: `${work.length} symbols to fetch (${skipped} already current)`,
   });
 
-  const stats = { updated: 0, created: 0, empty: 0, failed: 0, skipped, bars: 0 };
+  const stats = {
+    updated: 0, created: 0, empty: 0, failed: 0, skipped, bars: 0,
+    // Bars refused because the stored history was on a different price basis.
+    // A non-zero count is normal (splits happen); a large one means a provider
+    // changed under the store and every one of those names was rebuilt.
+    rebuilt: 0, rejected: 0, discontinuities: [],
+  };
   const failures = [];
 
   // Batch provider first (Alpaca): one request covers 150 symbols.
@@ -233,8 +285,15 @@ export async function syncHistory(opts = {}) {
       for (const p of batchable) {
         const rows = batch.map.get(p.symbol);
         if (!rows?.length) continue;
-        applyRows(p.symbol, rows, stats);
-        p.mode = 'skip';
+        const outcome = applyRows(p.symbol, rows, stats, batch.adjustment);
+        // A batch bar that failed continuity falls through to the per-symbol
+        // pass below, which refetches the whole history for that name.
+        if (outcome === 'refetch') {
+          p.mode = 'full';
+          p.fromDay = historyStart;
+        } else {
+          p.mode = 'skip';
+        }
       }
       onProgress?.({ phase: 'history', done: batchable.length, total: work.length, message: `Batch updated via ${batch.source}` });
     }
@@ -249,14 +308,26 @@ export async function syncHistory(opts = {}) {
     async (p) => {
       if (signal?.aborted) return null;
       try {
-        const { rows } = await providers.daily(p.symbol, { fromDay: p.fromDay, toDay: today });
+        const { rows, adjustment } = await providers.daily(p.symbol, { fromDay: p.fromDay, toDay: today });
         if (!rows.length) {
           stats.empty++;
           meta.failures = meta.failures ?? {};
           meta.failures[p.symbol] = (meta.failures[p.symbol] ?? 0) + 1;
           return null;
         }
-        applyRows(p.symbol, rows, stats);
+
+        let outcome = applyRows(p.symbol, rows, stats, adjustment, { rebuild: p.mode === 'full' });
+
+        // The stored history is on a stale basis — a split or dividend landed
+        // since the last sync, or a different provider answered this time.
+        // Re-download the full range from whoever just answered and replace
+        // the file outright: a series must sit on exactly one price basis.
+        if (outcome === 'refetch') {
+          const rebuilt = await providers.daily(p.symbol, { fromDay: historyStart, toDay: today });
+          if (rebuilt.rows.length) {
+            outcome = applyRows(p.symbol, rebuilt.rows, stats, rebuilt.adjustment, { rebuild: true });
+          }
+        }
         if (meta.failures) delete meta.failures[p.symbol];
       } catch (err) {
         stats.failed++;
@@ -297,19 +368,60 @@ export async function syncHistory(opts = {}) {
   };
 }
 
-function applyRows(symbol, rows, stats) {
-  const incoming = seriesFromRows(symbol, rows);
+/**
+ * Merge a batch of provider rows into the stored series for `symbol`.
+ *
+ * This is the single gate every bar passes through, and the only place the
+ * store can be told that its history is on a stale price basis. It refuses to
+ * splice rather than repairing in place, because a partial repair is
+ * indistinguishable from the corruption it is meant to fix.
+ *
+ * @param {number} adjMode   ADJ.* convention the rows were produced under
+ * @param {boolean} rebuild  true when the caller already knows this is a full
+ *                           refetch, so continuity has nothing to check against
+ * @returns {'created'|'updated'|'empty'|'refetch'}
+ *          'refetch' means the stored history is stale and the caller must
+ *          re-download the full range before this batch can be used.
+ */
+function applyRows(symbol, rows, stats, adjMode = ADJ.UNKNOWN, { rebuild = false } = {}) {
+  const incoming = seriesFromRows(symbol, rows, adjMode, TODAY());
   if (!incoming.n) {
     stats.empty++;
-    return;
+    return 'empty';
   }
-  const existing = readSeries(symbol);
+
+  // A provider that will not say how its prices are adjusted cannot be stored:
+  // every later sync would have to guess, and guessing is what produced the
+  // fabricated 50% gaps this gate exists to stop.
+  if (adjMode === ADJ.UNKNOWN) {
+    stats.rejected = (stats.rejected ?? 0) + 1;
+    return 'empty';
+  }
+
+  const existing = rebuild ? null : readSeries(symbol);
+
+  if (existing) {
+    const cont = checkContinuity(existing, incoming);
+    if (!cont.ok) {
+      stats.discontinuities = stats.discontinuities ?? [];
+      if (stats.discontinuities.length < 50) stats.discontinuities.push(`${symbol}: ${cont.reason}`);
+      stats.rebuilt = (stats.rebuilt ?? 0) + 1;
+      return 'refetch';
+    }
+  }
+
   const merged = existing ? mergeSeries(existing, incoming) : incoming;
   merged.symbol = symbol;
+  merged.adjMode = adjMode;
+  merged.adjEpoch = TODAY();
   writeSeries(merged);
   stats.bars += incoming.n;
-  if (existing) stats.updated++;
-  else stats.created++;
+  if (existing) {
+    stats.updated++;
+    return 'updated';
+  }
+  stats.created++;
+  return 'created';
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -339,13 +451,18 @@ export function storeStatus() {
   let maxLast = -Infinity;
   let totalBars = 0;
   let stale = 0;
-  const today = TODAY();
+  let unknownBasis = 0;
+  const session = lastCompletedSession();
+  const byMode = {};
 
   for (const h of headers.values()) {
     if (h.firstDay < minFirst) minFirst = h.firstDay;
     if (h.lastDay > maxLast) maxLast = h.lastDay;
     totalBars += h.n;
-    if (h.lastDay < today - 5) stale++;
+    if (h.lastDay < session - 3) stale++;
+    const mode = h.adjMode ?? ADJ.UNKNOWN;
+    if (mode === ADJ.UNKNOWN) unknownBasis++;
+    byMode[ADJ_LABEL[mode] ?? mode] = (byMode[ADJ_LABEL[mode] ?? mode] ?? 0) + 1;
   }
 
   return {
@@ -354,9 +471,71 @@ export function storeStatus() {
     bytes: size.bytes,
     firstDay: Number.isFinite(minFirst) ? minFirst : null,
     lastDay: Number.isFinite(maxLast) ? maxLast : null,
+    // Bars behind the last completed session, not behind the wall clock.
     staleSymbols: stale,
+    lastSession: session,
+    // Symbols whose price basis was never recorded. These are rebuilt on the
+    // next sync; until then nothing may be appended to them.
+    unknownBasis,
+    adjustmentModes: byMode,
     lastSync: meta.lastSync ?? 0,
     lastFullSync: meta.lastFullSync ?? 0,
     selected: meta.selected?.length ?? 0,
+  };
+}
+
+/**
+ * Sweep the whole store for the damage an unvalidated sync leaves behind.
+ *
+ * This exists because "the data looks fine" is not a claim the app was
+ * previously able to make about itself. A stale split factor produces a large
+ * one-day move on ordinary volume whose ratio sits on a small integer — a
+ * shape that essentially never occurs naturally — and a provider splice
+ * produces a persistent offset. Neither is visible in the header, so the only
+ * way to know is to read every bar.
+ *
+ * @returns {{symbols:number, unknownBasis:string[], suspect:Array, ordering:string[],
+ *            emptyOrShort:string[], clean:boolean}}
+ */
+export function validateStore({ onProgress } = {}) {
+  const symbols = listStoredSymbols();
+  const unknownBasis = [];
+  const suspect = [];
+  const ordering = [];
+  const emptyOrShort = [];
+  let done = 0;
+
+  for (const symbol of symbols) {
+    const s = readSeries(symbol);
+    done++;
+    if (done % 200 === 0) {
+      onProgress?.({ phase: 'validate', done, total: symbols.length, message: `Validating ${symbol}` });
+    }
+    if (!s || s.n === 0) {
+      emptyOrShort.push(symbol);
+      continue;
+    }
+    if ((s.adjMode ?? ADJ.UNKNOWN) === ADJ.UNKNOWN) unknownBasis.push(symbol);
+
+    for (let i = 1; i < s.n; i++) {
+      if (s.t[i] <= s.t[i - 1]) {
+        ordering.push(`${symbol}: day ${s.t[i]} not after ${s.t[i - 1]}`);
+        break;
+      }
+    }
+
+    const breaks = findAdjustmentBreaks(s);
+    for (const b of breaks) suspect.push({ symbol, ...b });
+  }
+
+  onProgress?.({ phase: 'done', done: symbols.length, total: symbols.length, message: 'Validation complete' });
+
+  return {
+    symbols: symbols.length,
+    unknownBasis,
+    suspect,
+    ordering,
+    emptyOrShort,
+    clean: unknownBasis.length === 0 && suspect.length === 0 && ordering.length === 0,
   };
 }

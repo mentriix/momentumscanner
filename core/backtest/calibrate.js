@@ -15,8 +15,8 @@
  */
 
 import fs from 'node:fs';
-import { paths } from '../config.js';
-import { aggregate, embargoEdge } from './stats.js';
+import { paths, writeJsonAtomic } from '../config.js';
+import { aggregate, embargoEdge, splitTrades, clusteredStderr } from './stats.js';
 import { round } from '../util.js';
 import { clearCalibrationCache, DEFAULT_STAR_CUTS } from '../scoring.js';
 import { rescore } from './optimize.js';
@@ -66,36 +66,93 @@ export function calibrateStars(trades, opts = {}) {
     };
   }
 
-  const global = bandsFor(usable, minPerBand);
-  if (!global) {
+  // The boundaries are searched for; the numbers reported about them are not.
+  //
+  // `bandsFor` hill-climbs four cut points to maximise between-band variance.
+  // Run over the whole log and then asked what those bands returned, it answers
+  // with its own objective function — the shipped calibration reported band
+  // t-statistics from 2.36 to 4.41 on an in-sample optimum. So the search sees
+  // FIT and SELECT only, and every figure the UI displays comes from REPORT,
+  // which the search never touched. See stats.splitTrades.
+  const split = splitTrades(usable);
+  const searchSet = [...split.fit, ...split.select];
+  const reportSet = split.report;
+
+  if (searchSet.length < MIN_TOTAL || reportSet.length < minPerBand * 5) {
     return {
       ok: false,
-      reason: `${usable.length} trades will not divide into five bands of a usable size.`,
+      reason:
+        `Not enough separated trades to cut bands honestly (${searchSet.length} to search, ` +
+        `${reportSet.length} to report on, after purging and a ${split.embargoDays}-day embargo).`,
       starCuts: DEFAULT_STAR_CUTS,
     };
   }
 
-  // Per-setup cuts, but only where the sample supports them.
+  const search = bandsFor(searchSet, minPerBand);
+  if (!search) {
+    return {
+      ok: false,
+      reason: `${searchSet.length} trades will not divide into five bands of a usable size.`,
+      starCuts: DEFAULT_STAR_CUTS,
+    };
+  }
+
+  // Out-of-sample band behaviour: the only figures shown to the user.
+  const stars = starStatsFrom(reportSet, search.cuts);
+  const global = {
+    cuts: search.cuts,
+    stars,
+    monotonic: monotonicOf(stars),
+    separation: separationOf(reportSet, search.cuts),
+    inSampleSeparation: search.separation,
+  };
+
+  // Per-setup cuts, but only where the sample supports them — searched on the
+  // same segments, reported on the same holdout.
   const byType = {};
   const types = [...new Set(usable.map((t) => t.setup))];
   for (const type of types) {
-    const subset = usable.filter((t) => t.setup === type);
-    if (subset.length < minPerBand * 5) {
-      byType[type] = { samples: subset.length, starCuts: null, stars: starStatsFrom(subset, global.cuts) };
+    const searchSub = searchSet.filter((t) => t.setup === type);
+    const reportSub = reportSet.filter((t) => t.setup === type);
+    if (searchSub.length < minPerBand * 5 || reportSub.length < minPerBand) {
+      byType[type] = {
+        samples: searchSub.length,
+        reportSamples: reportSub.length,
+        starCuts: null,
+        stars: starStatsFrom(reportSub, global.cuts),
+      };
       continue;
     }
-    const b = bandsFor(subset, minPerBand);
-    byType[type] = b
-      ? { samples: subset.length, starCuts: b.cuts, stars: b.stars, monotonic: b.monotonic }
-      : { samples: subset.length, starCuts: null, stars: starStatsFrom(subset, global.cuts) };
+    const b = bandsFor(searchSub, minPerBand);
+    if (!b) {
+      byType[type] = { samples: searchSub.length, reportSamples: reportSub.length, starCuts: null, stars: starStatsFrom(reportSub, global.cuts) };
+      continue;
+    }
+    const typeStars = starStatsFrom(reportSub, b.cuts);
+    byType[type] = {
+      samples: searchSub.length,
+      reportSamples: reportSub.length,
+      starCuts: b.cuts,
+      stars: typeStars,
+      monotonic: monotonicOf(typeStars),
+    };
   }
 
   const payload = {
-    version: 2,
+    version: 3,
     createdAt: new Date().toISOString(),
     trades: usable.length,
     embargoDays: embargo.horizon,
     embargoDropped: embargo.dropped,
+    // How the sample was divided, so the provenance of every number below is
+    // recoverable from the file itself.
+    split: {
+      searchTrades: searchSet.length,
+      reportTrades: reportSet.length,
+      purged: split.purged,
+      embargoDays: split.embargoDays,
+      bounds: split.bounds,
+    },
     weights: opts.weights ?? null,
     // When an evidence model passed out-of-sample validation it becomes the
     // authority for stars; the composite-score cuts below stay as a fallback.
@@ -105,12 +162,21 @@ export function calibrateStars(trades, opts = {}) {
     stars: global.stars,
     monotonic: global.monotonic,
     separation: global.separation,
+    inSampleSeparation: global.inSampleSeparation,
+    // Whether these bands may be used as a rating at all.
+    //
+    // The same rule the evidence model now applies to itself: a scale whose
+    // bands come out of order on data the search never saw, or whose ends sit
+    // closer together than MIN_USEFUL_SPREAD, is not measuring anything. It was
+    // previously shipped anyway with a caveat in a note that nothing read, and
+    // the stars went on screen looking exactly like calibrated ones.
+    usable: global.monotonic && global.separation >= MIN_USEFUL_SPREAD,
     byType,
     note: bandNote(global),
   };
 
   if (opts.write !== false) {
-    fs.writeFileSync(paths.calibration, JSON.stringify(payload, null, 2));
+    writeJsonAtomic(paths.calibration, payload);
     clearCalibrationCache();
   }
 
@@ -275,16 +341,43 @@ function bandNote(bands) {
   return `Bands are monotonic in expectancy, ${spread}R from the bottom band to the top: a higher star rating did measure better on this sample.`;
 }
 
+/** Monotone in expectancy across the bands that actually hold trades. */
+function monotonicOf(stars) {
+  const keys = Object.keys(stars).map(Number).sort((a, b) => a - b);
+  for (let i = 1; i < keys.length; i++) {
+    const prev = stars[keys[i - 1]];
+    const cur = stars[keys[i]];
+    if (!prev?.trades || !cur?.trades) continue;
+    if (cur.expectancyR < prev.expectancyR - 0.02) return false;
+  }
+  return true;
+}
+
+/** Top band minus bottom band, measured on whichever set is passed in. */
+function separationOf(trades, cuts) {
+  const bands = { top: [], bottom: [] };
+  for (const t of trades) {
+    let stars = 1;
+    for (let k = 0; k < cuts.length; k++) if (t.score >= cuts[k]) stars = k + 2;
+    if (stars === 1) bands.bottom.push(t);
+    if (stars === cuts.length + 1) bands.top.push(t);
+  }
+  if (!bands.top.length || !bands.bottom.length) return 0;
+  const m = (a) => a.reduce((s, t) => s + t.r, 0) / a.length;
+  return round(m(bands.top) - m(bands.bottom), 3);
+}
+
 /** Aggregate trades into per-star stat blocks given score cuts. */
 export function starStatsFrom(trades, cuts) {
-  const buckets = { 1: [], 2: [], 3: [], 4: [], 5: [] };
+  const buckets = {};
+  for (let k = 1; k <= cuts.length + 1; k++) buckets[k] = [];
   for (const t of trades) {
     let stars = 1;
     for (let k = 0; k < cuts.length; k++) if (t.score >= cuts[k]) stars = k + 2;
     buckets[stars].push(t);
   }
   const out = {};
-  for (const k of [1, 2, 3, 4, 5]) {
+  for (const k of Object.keys(buckets).map(Number)) {
     const a = aggregate(buckets[k]);
     out[k] = {
       trades: a.trades,
@@ -294,7 +387,11 @@ export function starStatsFrom(trades, cuts) {
       avgWinR: a.avgWinR,
       avgLossR: a.avgLossR,
       avgBarsHeld: a.avgBarsHeld,
-      tStat: a.tStat,
+      // Clustered by entry day: ~31 trades share each session, so the
+      // independent t-statistic that used to sit here overstated every band.
+      tStat: a.tStatClustered,
+      tStatIndependent: a.tStat,
+      seR: a.seRClustered,
     };
   }
   return out;

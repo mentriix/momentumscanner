@@ -135,19 +135,43 @@ let cached = null;
 
 export const scanCacheKey = (filters) => JSON.stringify(filters);
 
-export function putScan(filters, result) {
-  cached = { key: scanCacheKey(filters), result, at: Date.now() };
+/**
+ * Which store a result belongs to.
+ *
+ * The cache used to be keyed on the filters alone, and `clearScanCache` was
+ * exported with no call site anywhere in the app. So a sync could replace every
+ * bar in the store and the Scanner would still repaint the pre-sync rows on
+ * return — and, because the page suppresses its automatic rescan whenever a
+ * result is already present, it would not even look. Nothing on screen said the
+ * rows were from before.
+ *
+ * Tying the entry to the store's own stamp fixes it without needing a call site
+ * to remember: when the data moves, the key stops matching and the page scans.
+ */
+export const storeStamp = (status) =>
+  status?.store ? `${status.store.lastSync ?? 0}:${status.store.lastDay ?? 0}:${status.store.symbols ?? 0}` : null;
+
+export function putScan(filters, result, stamp) {
+  cached = { key: scanCacheKey(filters), stamp: stamp ?? null, result, at: Date.now() };
 }
 
-/** The cached result for these exact filters, or null. */
-export function getScan(filters) {
+/** The cached result for these exact filters against this exact store, or null. */
+export function getScan(filters, stamp) {
   if (!cached) return null;
-  return cached.key === scanCacheKey(filters) ? cached.result : null;
+  if (cached.key !== scanCacheKey(filters)) return null;
+  if (cached.stamp !== (stamp ?? null)) return null;
+  return cached.result;
 }
 
-/** Anything at all, regardless of filters — used to repaint immediately on return. */
-export function lastScan() {
-  return cached?.result ?? null;
+/**
+ * Anything at all for this store, regardless of filters — used to repaint
+ * immediately on return to the page. Still gated on the stamp, because a stale
+ * repaint is the failure this whole section exists to prevent.
+ */
+export function lastScan(stamp) {
+  if (!cached) return null;
+  if (cached.stamp !== (stamp ?? null)) return null;
+  return cached.result;
 }
 
 export function clearScanCache() {

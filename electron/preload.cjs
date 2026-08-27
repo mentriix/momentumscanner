@@ -34,7 +34,11 @@ const progressHandlers = new Set();
 ipcRenderer.on('job:progress', (_evt, msg) => {
   for (const h of progressHandlers) {
     try {
-      h(msg.payload);
+      // The id travels all the way from the worker and used to be dropped here,
+      // so every screen received every job's progress and a sync started on the
+      // Data page drove the Scanner's progress bar. Pass it on and let the
+      // subscriber decide whether the update is theirs.
+      h(msg.payload, msg.id);
     } catch {
       /* a broken listener must not break the others */
     }
