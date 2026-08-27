@@ -112,25 +112,20 @@ test('computeIndicators produces a full bundle and trendTemplate passes on a cle
   assert.ok(ind.ma200Slope[n - 1] > 0);
   assert.ok(ind.distHigh[n - 1] > -5, 'price should sit near its high');
 
-  // The template is nine conditions, and the ninth is relative strength. A
-  // clean uptrend with no RS rank supplied is a stock in an uptrend that may
-  // still be lagging the index, which is exactly what the screen exists to
-  // exclude — so it scores 8 of 9, not 8 of 8.
-  const withoutRs = trendTemplate(s, ind, n - 1);
-  assert.equal(withoutRs.count, 8, 'the eight price and moving-average conditions hold');
-  assert.equal(withoutRs.pass, false, 'but the template is not passed without relative strength');
-  assert.equal(withoutRs.flags.rsRank70, false);
-
-  const leader = trendTemplate(s, ind, n - 1, 88);
-  assert.equal(leader.count, 9);
-  assert.equal(leader.pass, true, `trend template should pass, got ${leader.count}/9`);
-
-  const laggard = trendTemplate(s, ind, n - 1, 42);
-  assert.equal(laggard.pass, false, 'RS 42 is not a market leader');
-  assert.equal(laggard.count, 8);
+  // Eight conditions, all of them a property of this chart alone.
+  const tt = trendTemplate(s, ind, n - 1);
+  assert.equal(tt.count, 8, 'the eight price and moving-average conditions hold');
+  assert.equal(tt.size, 8);
+  assert.equal(tt.pass, true, `trend template should pass, got ${tt.count}/8`);
 });
 
-test('the trend template names all nine of Minervini conditions', () => {
+test('the template does not answer the relative-strength question', () => {
+  // Minervini's ninth condition is a comparison against every other name in the
+  // universe, and the scanner has a Min RS control for it. Counting it here as
+  // well made the two disagree: the template took the Min RS value when one was
+  // set but fell back to 70 when it was zero, so a scan with Min RS explicitly
+  // at 0 and the template on still demanded RS 70 — against a control the user
+  // had just turned off. The template must be a pure function of the chart.
   const n = 400;
   const rows = Array.from({ length: n }, (_, i) => {
     const base = 20 * Math.exp(i * 0.005);
@@ -138,16 +133,36 @@ test('the trend template names all nine of Minervini conditions', () => {
   });
   const s = seriesFromRows('UP', rows);
   const ind = computeIndicators(s, Float64Array.from(Array.from({ length: n }, () => 100)));
-  const tt = trendTemplate(s, ind, n - 1, 90);
+
+  const plain = trendTemplate(s, ind, n - 1);
+  assert.ok(!('rsRank70' in plain.flags), 'relative strength is not one of the flags');
+
+  // Extra arguments are ignored; there is no RS input to influence the result.
+  for (const extra of [0, 42, 88, 99, null, undefined]) {
+    const out = trendTemplate(s, ind, n - 1, extra, extra);
+    assert.equal(out.count, plain.count, `count changed when passed ${extra}`);
+    assert.equal(out.pass, plain.pass, `pass changed when passed ${extra}`);
+  }
+});
+
+test('the trend template names all eight of its conditions', () => {
+  const n = 400;
+  const rows = Array.from({ length: n }, (_, i) => {
+    const base = 20 * Math.exp(i * 0.005);
+    return { t: 20000 + i, o: base * 0.995, h: base * 1.02, l: base * 0.98, c: base, v: 1e6, ac: base };
+  });
+  const s = seriesFromRows('UP', rows);
+  const ind = computeIndicators(s, Float64Array.from(Array.from({ length: n }, () => 100)));
+  const tt = trendTemplate(s, ind, n - 1);
 
   assert.deepEqual(Object.keys(tt.flags), [
     'aboveMA150', 'aboveMA200', 'ma150AboveMA200', 'ma200Rising',
-    'ma50AboveBoth', 'aboveMA50', 'above52wLowBy30', 'within25OfHigh', 'rsRank70',
+    'ma50AboveBoth', 'aboveMA50', 'above52wLowBy30', 'within25OfHigh',
   ]);
-  assert.equal(tt.size, 9);
+  assert.equal(tt.size, 8);
 });
 
-test('a stock below its 200-day fails the template however strong its RS', () => {
+test('a stock below its 200-day fails the template', () => {
   const n = 400;
   // Rises for a year, then rolls over hard.
   const rows = Array.from({ length: n }, (_, i) => {
@@ -156,10 +171,9 @@ test('a stock below its 200-day fails the template however strong its RS', () =>
   });
   const s = seriesFromRows('DOWN', rows);
   const ind = computeIndicators(s, Float64Array.from(Array.from({ length: n }, () => 100)));
-  const tt = trendTemplate(s, ind, n - 1, 99);
+  const tt = trendTemplate(s, ind, n - 1);
   assert.equal(tt.pass, false);
   assert.equal(tt.flags.aboveMA200, false, 'price is under the 200-day');
-  assert.equal(tt.flags.rsRank70, true, 'and RS alone cannot rescue it');
 });
 
 test('indicators never read a future bar', () => {

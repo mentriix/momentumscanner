@@ -669,7 +669,7 @@ function Toggle({ label, checked, onChange, hint }) {
         aria-checked={checked}
       >
         <span className="knob" />
-        <span className="txt">{checked ? 'All 9' : 'Off'}</span>
+        <span className="txt">{checked ? 'All 8' : 'Off'}</span>
       </button>
       <style jsx>{`
         .f {
@@ -754,7 +754,7 @@ function exportCSV(rows) {
       r.state,
       r.stars,
       r.score,
-      `${r.trendTemplate}/${r.features?.trendTemplateSize ?? 9}`,
+      `${r.trendTemplate}/${r.features?.trendTemplateSize ?? 8}`,
       r.price,
       r.changePct,
       r.pivot,

@@ -546,16 +546,20 @@ function relPerf(c, bench, lookback) {
   return out;
 }
 
-/** Minervini's minimum relative-strength rank. */
+/**
+ * Minervini's minimum relative-strength rank — the value his tenth-decile rule
+ * amounts to, and the sensible setting for the scan's Min RS control.
+ *
+ * It is not applied here. See the note on `trendTemplate`.
+ */
 export const TREND_TEMPLATE_MIN_RS = 70;
 
-/** How many conditions the full template holds. */
-export const TREND_TEMPLATE_SIZE = 9;
+/** How many conditions this template holds. */
+export const TREND_TEMPLATE_SIZE = 8;
 
 /**
- * Minervini's trend template, evaluated at bar i.
- *
- * All nine conditions, in the order he states them:
+ * Minervini's trend template, evaluated at bar i — the eight conditions that
+ * are purely a function of price and its moving averages:
  *
  *   1  price above the 150-day moving average
  *   2  price above the 200-day
@@ -565,27 +569,22 @@ export const TREND_TEMPLATE_SIZE = 9;
  *   6  price above the 50-day
  *   7  price at least 30% above its 52-week low
  *   8  price within 25% of its 52-week high
- *   9  relative-strength rank of 70 or better
  *
- * The ninth was missing. Eight conditions were implemented and the ninth —
- * which is the one that separates a stock merely in an uptrend from a market
- * leader — was left to the scoring layer, so "passes the trend template" could
- * be true of a name lagging the index. Relative strength is not an optional
- * extra in this screen; it is the point of it.
+ * His ninth — a relative-strength rank of 70 or better — is deliberately not
+ * one of them, because the scanner already has a Min RS control and that
+ * control is the honest place for it. Rank is the one condition of the nine
+ * that is not a property of the stock's own chart: it is a comparison against
+ * every other name in the universe, and where the bar sits is a judgement the
+ * user makes, not a constant.
  *
- * `rsRank` is the universe-wide 1-99 rank. Pass it. When it is absent the
- * ninth condition cannot be evaluated and is counted as unmet, because a
- * template that quietly grades itself out of eight is how this went wrong.
- *
- * `minRs` is the bar that rank has to clear, and it is a parameter rather than
- * a constant because 70 is Minervini's floor, not a law. A scan set to demand
- * RS 85 should have its template demand 85 too — otherwise the ninth condition
- * is answering a different question from the one on screen.
- *
- * @param {number} [rsRank] universe-wide relative-strength rank, 1-99
- * @param {number} [minRs]  the rank to clear; defaults to Minervini's 70
+ * Counting it here as well made the two disagree. The template took the Min RS
+ * value when one was set, but fell back to 70 when it was zero — so a scan with
+ * Min RS explicitly at 0 and the template switched on silently demanded RS 70
+ * anyway, against a control the user had just turned off. Now the template
+ * answers "is this chart in a stage-two uptrend", the Min RS box answers "is it
+ * leading", and neither one quietly does the other's job.
  */
-export function trendTemplate(s, ind, i, rsRank = null, minRs = TREND_TEMPLATE_MIN_RS) {
+export function trendTemplate(s, ind, i) {
   const c = s.c[i];
   const f = {
     aboveMA150: c > ind.ma150[i],
@@ -596,17 +595,8 @@ export function trendTemplate(s, ind, i, rsRank = null, minRs = TREND_TEMPLATE_M
     aboveMA50: c > ind.ma50[i],
     above52wLowBy30: ind.aboveLow[i] >= 30,
     within25OfHigh: ind.distHigh[i] >= -25,
-    // Named for the default rather than the value in force, so the key stays
-    // stable for the evidence model's feature buckets.
-    rsRank70: Number.isFinite(rsRank) && rsRank >= (minRs > 0 ? minRs : TREND_TEMPLATE_MIN_RS),
   };
   let count = 0;
   for (const k in f) if (f[k] === true) count++;
-  return {
-    flags: f,
-    count,
-    size: TREND_TEMPLATE_SIZE,
-    minRs: minRs > 0 ? minRs : TREND_TEMPLATE_MIN_RS,
-    pass: count === TREND_TEMPLATE_SIZE,
-  };
+  return { flags: f, count, size: TREND_TEMPLATE_SIZE, pass: count === TREND_TEMPLATE_SIZE };
 }

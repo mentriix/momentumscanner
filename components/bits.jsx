@@ -151,15 +151,14 @@ export function SetupPill({ setup, also }) {
 export function TrendCount({ row }) {
   const n = row?.trendTemplate;
   if (!Number.isFinite(n)) return <span className="mono muted">—</span>;
-  const size = row?.features?.trendTemplateSize ?? 9;
+  const size = row?.features?.trendTemplateSize ?? 8;
   const flags = row?.features?.trendTemplateFlags;
   const failed = flags
     ? Object.entries(flags).filter(([, v]) => !v).map(([k]) => TREND_FLAG_LABEL[k] ?? k)
     : [];
-  const minRs = row?.features?.trendTemplateMinRs;
   const title = failed.length
-    ? `Fails: ${failed.join(', ')}${minRs ? ` (RS bar ${minRs})` : ''}`
-    : `All ${size} trend-template conditions${minRs ? ` (RS bar ${minRs})` : ''}`;
+    ? `Fails: ${failed.join(', ')}`
+    : `All ${size} trend-template conditions — relative strength is the Min RS filter, not one of these`;
 
   return (
     <span className={`cnt ${n >= size ? 'full' : n >= size - 2 ? 'near' : ''}`} title={title}>
@@ -183,7 +182,10 @@ export function TrendCount({ row }) {
   );
 }
 
-/** Minervini's nine, in the words the UI uses elsewhere. */
+/**
+ * The eight, in the words the UI uses elsewhere. Minervini's ninth condition,
+ * relative strength, is the scan's own Min RS control rather than one of these.
+ */
 const TREND_FLAG_LABEL = {
   aboveMA150: 'price under the 150MA',
   aboveMA200: 'price under the 200MA',
@@ -193,7 +195,6 @@ const TREND_FLAG_LABEL = {
   aboveMA50: 'price under the 50MA',
   above52wLowBy30: 'less than 30% off the 52w low',
   within25OfHigh: 'more than 25% below the 52w high',
-  rsRank70: 'RS rank below the bar',
 };
 
 /**
