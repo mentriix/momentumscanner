@@ -577,9 +577,15 @@ export const TREND_TEMPLATE_SIZE = 9;
  * ninth condition cannot be evaluated and is counted as unmet, because a
  * template that quietly grades itself out of eight is how this went wrong.
  *
+ * `minRs` is the bar that rank has to clear, and it is a parameter rather than
+ * a constant because 70 is Minervini's floor, not a law. A scan set to demand
+ * RS 85 should have its template demand 85 too — otherwise the ninth condition
+ * is answering a different question from the one on screen.
+ *
  * @param {number} [rsRank] universe-wide relative-strength rank, 1-99
+ * @param {number} [minRs]  the rank to clear; defaults to Minervini's 70
  */
-export function trendTemplate(s, ind, i, rsRank = null) {
+export function trendTemplate(s, ind, i, rsRank = null, minRs = TREND_TEMPLATE_MIN_RS) {
   const c = s.c[i];
   const f = {
     aboveMA150: c > ind.ma150[i],
@@ -590,9 +596,17 @@ export function trendTemplate(s, ind, i, rsRank = null) {
     aboveMA50: c > ind.ma50[i],
     above52wLowBy30: ind.aboveLow[i] >= 30,
     within25OfHigh: ind.distHigh[i] >= -25,
-    rsRank70: Number.isFinite(rsRank) && rsRank >= TREND_TEMPLATE_MIN_RS,
+    // Named for the default rather than the value in force, so the key stays
+    // stable for the evidence model's feature buckets.
+    rsRank70: Number.isFinite(rsRank) && rsRank >= (minRs > 0 ? minRs : TREND_TEMPLATE_MIN_RS),
   };
   let count = 0;
   for (const k in f) if (f[k] === true) count++;
-  return { flags: f, count, size: TREND_TEMPLATE_SIZE, pass: count === TREND_TEMPLATE_SIZE };
+  return {
+    flags: f,
+    count,
+    size: TREND_TEMPLATE_SIZE,
+    minRs: minRs > 0 ? minRs : TREND_TEMPLATE_MIN_RS,
+    pass: count === TREND_TEMPLATE_SIZE,
+  };
 }

@@ -125,7 +125,7 @@ export function runScan(opts = {}) {
       if (!wantStates.has(setup.state)) continue;
       if (setup.riskPct > maxRisk) continue;
 
-      const scored = scoreSetup({ s, ind, i, setup, rsRank, regimeScore });
+      const scored = scoreSetup({ s, ind, i, setup, rsRank, regimeScore, minRs: minRS });
       if (cfg.requireTrendTemplate && !scored.features.trendTemplatePass) continue;
 
       // Shape matches a backtest trade row so the evidence model can grade a

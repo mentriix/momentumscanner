@@ -59,10 +59,10 @@ export function activeWeights() {
  * @param {number} ctx.regimeScore 0-100
  * @returns {{total:number, parts:object, features:object}}
  */
-export function scoreSetup({ s, ind, i, setup, rsRank = 50, regimeScore = 50, weights = null }) {
+export function scoreSetup({ s, ind, i, setup, rsRank = 50, regimeScore = 50, weights = null, minRs }) {
   const c = s.c[i];
   const adr = ind.adr20[i];
-  const tt = trendTemplate(s, ind, i, rsRank);
+  const tt = trendTemplate(s, ind, i, rsRank, minRs);
 
   // 1. Pattern quality, straight from the detector.
   const pattern = setup.quality;
@@ -160,6 +160,7 @@ export function scoreSetup({ s, ind, i, setup, rsRank = 50, regimeScore = 50, we
     rsLineNewHigh: Boolean(rsLineNewHigh),
     trendTemplateCount: tt.count,
     trendTemplateSize: TREND_TEMPLATE_SIZE,
+    trendTemplateMinRs: tt.minRs,
     trendTemplatePass: tt.pass,
     trendTemplateFlags: tt.flags,
     adr: round(adr, 2),
