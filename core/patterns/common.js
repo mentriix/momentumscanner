@@ -292,13 +292,24 @@ export function lowestLow(s, a, b) {
  * The structural low is the right reference — that is the price which says the
  * setup failed — but taken literally it produces absurd risk on volatile names:
  * an earlier version placed the stop at whichever of the swing low and an ATR
- * buffer was LOWER, which pinned nearly every high-ADR setup at the 12% risk
- * cap and threw away most of the reward-to-risk.
+ * buffer was LOWER, which threw away most of the reward-to-risk.
  *
  * So the structural low is used, then bounded in ATR terms: never tighter than
  * 1.0 ATR below the pivot (noise would take it out), never wider than 2.6 ATR
  * (past that the position is too small to matter and the R is meaningless).
- * A hard 12% floor stays as a backstop for pathological cases.
+ *
+ * There used to be a hard floor at 12% risk on top of that, described as a
+ * backstop for pathological cases. It was not one. It bound on 43% of high
+ * tight flags and 44% of episodic pivots — exactly the volatile patterns whose
+ * stops are genuinely wide — and for those the price shown as the stop was not
+ * the flag low, not 2.6 ATR, but a line drawn 12% under the pivot with no
+ * meaning at all. Sizing on it would have put on a bigger position than the
+ * chart justified. It also silently disabled the maxRiskPct filter, whose
+ * default is exactly 12: nothing could exceed the cap, so the control did
+ * nothing.
+ *
+ * Now the stop is where it is, the risk figure is true, and a setup that needs
+ * more room than the user allows is rejected by that filter on its merits.
  */
 export function stopFor(s, ind, i, pivot, swingLow) {
   const atr = ind.atr14[i] > 0 ? ind.atr14[i] : s.c[i] * 0.02;
@@ -307,8 +318,11 @@ export function stopFor(s, ind, i, pivot, swingLow) {
   const widest = pivot - atr * 2.6;
   const tightest = pivot - atr * 1.0;
 
-  const bounded = Math.min(Math.max(structural, widest), tightest);
-  return Math.max(bounded, pivot * 0.88);
+  const stop = Math.min(Math.max(structural, widest), tightest);
+  // At or below zero means ATR has blown out past the price itself. Keep it a
+  // positive level so risk stays a finite percentage, and let maxRiskPct throw
+  // the setup out rather than have a nonsensical price reach the screen.
+  return stop > 0 ? stop : pivot * 0.5;
 }
 
 /** Assemble a Setup object with the derived fields filled in. */

@@ -96,10 +96,162 @@ export function StatePill({ state }) {
   );
 }
 
-export function SetupPill({ setup }) {
+/**
+ * The setup, plus how many other detectors agreed on the same chart.
+ *
+ * The scanner keeps one row per symbol — three rows for one ticker is one
+ * opportunity crowding two others off the screen, not three opportunities — and
+ * records the runners-up in `alsoSetups`. That half was computed and never
+ * shown, so 20% of what the detectors found disappeared with nothing on screen
+ * to say so. Several patterns firing on one chart is corroboration and belongs
+ * in front of the user.
+ */
+export function SetupPill({ setup, also }) {
+  const others = (also ?? []).filter((x) => x && x !== setup);
   return (
-    <span className="tag" style={{ color: 'var(--violet)', background: 'rgba(169,123,255,0.13)' }}>
-      {SETUP_LABEL[setup] ?? setup}
+    <span className="wrap">
+      <span className="tag" style={{ color: 'var(--violet)', background: 'rgba(169,123,255,0.13)' }}>
+        {SETUP_LABEL[setup] ?? setup}
+      </span>
+      {others.length > 0 && (
+        <span
+          className="more"
+          title={`Also detected on this chart: ${others.map((x) => SETUP_LABEL[x] ?? x).join(', ')}`}
+        >
+          +{others.length}
+        </span>
+      )}
+      <style jsx>{`
+        .wrap {
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
+        }
+        .more {
+          font-size: 0.66rem;
+          color: var(--violet);
+          border: 1px solid rgba(169, 123, 255, 0.35);
+          border-radius: 3px;
+          padding: 0 3px;
+          cursor: help;
+        }
+      `}</style>
+    </span>
+  );
+}
+
+/**
+ * How many of Minervini's nine trend-template conditions the row satisfies.
+ *
+ * The count and its nine flags were computed on every row and rendered
+ * nowhere — the template existed only as an on/off filter, so there was no way
+ * to see whether a name cleared 9/9 or scraped 5/9, or which condition it
+ * missed. On a screen built around that template, that is the number to show.
+ */
+export function TrendCount({ row }) {
+  const n = row?.trendTemplate;
+  if (!Number.isFinite(n)) return <span className="mono muted">—</span>;
+  const size = row?.features?.trendTemplateSize ?? 9;
+  const flags = row?.features?.trendTemplateFlags;
+  const failed = flags
+    ? Object.entries(flags).filter(([, v]) => !v).map(([k]) => TREND_FLAG_LABEL[k] ?? k)
+    : [];
+  const minRs = row?.features?.trendTemplateMinRs;
+  const title = failed.length
+    ? `Fails: ${failed.join(', ')}${minRs ? ` (RS bar ${minRs})` : ''}`
+    : `All ${size} trend-template conditions${minRs ? ` (RS bar ${minRs})` : ''}`;
+
+  return (
+    <span className={`cnt ${n >= size ? 'full' : n >= size - 2 ? 'near' : ''}`} title={title}>
+      {n}/{size}
+      <style jsx>{`
+        .cnt {
+          font-variant-numeric: tabular-nums;
+          font-size: 0.76rem;
+          color: var(--fg-3);
+          cursor: help;
+        }
+        .near {
+          color: var(--fg-2);
+        }
+        .full {
+          color: var(--green);
+          font-weight: 600;
+        }
+      `}</style>
+    </span>
+  );
+}
+
+/** Minervini's nine, in the words the UI uses elsewhere. */
+const TREND_FLAG_LABEL = {
+  aboveMA150: 'price under the 150MA',
+  aboveMA200: 'price under the 200MA',
+  ma150AboveMA200: '150MA under the 200MA',
+  ma200Rising: '200MA not rising',
+  ma50AboveBoth: '50MA not above the 150/200',
+  aboveMA50: 'price under the 50MA',
+  above52wLowBy30: 'less than 30% off the 52w low',
+  within25OfHigh: 'more than 25% below the 52w high',
+  rsRank70: 'RS rank below the bar',
+};
+
+/**
+ * What the row's prices are standing on.
+ *
+ * A setup is a claim about a shape, and a shape drawn on a series the provider
+ * adjusted inconsistently with itself is a claim about an artefact. The store
+ * records both facts — the adjustment basis, and whether the series contains a
+ * split-shaped step on ordinary volume — and neither reached the screen. On the
+ * live store 47 of 211 rows sat on series of unknown basis, including the top
+ * row, and a symbol the validator flags as broken was rated four stars.
+ */
+export function DataFlags({ row }) {
+  const suspect = row?.adjSuspect;
+  const unknown = !suspect && row?.adjBasis === 'unknown';
+  const stale = row?.barLagDays > 0;
+  if (!suspect && !unknown && !stale) return null;
+
+  return (
+    <span className="flags">
+      {suspect && (
+        <b className="f bad" title="This series contains a split-shaped step on ordinary volume — the provider adjusted it inconsistently with itself. Re-sync before trusting the shape.">
+          !
+        </b>
+      )}
+      {unknown && (
+        <b className="f warn" title="The adjustment basis of this series was never recorded, so it is not known whether the history is split- and dividend-adjusted.">
+          ?
+        </b>
+      )}
+      {stale && (
+        <b className="f warn" title={`This row's newest bar is ${row.barLagDays} session${row.barLagDays === 1 ? '' : 's'} behind the scan date — the symbol did not sync.`}>
+          {row.barLagDays}d
+        </b>
+      )}
+      <style jsx>{`
+        .flags {
+          display: inline-flex;
+          gap: 3px;
+          margin-left: 5px;
+          vertical-align: middle;
+        }
+        .f {
+          font-size: 0.6rem;
+          line-height: 1.5;
+          padding: 0 3px;
+          border-radius: 3px;
+          cursor: help;
+        }
+        .bad {
+          color: var(--red);
+          background: var(--red-dim);
+        }
+        .warn {
+          color: var(--amber);
+          background: var(--amber-dim);
+        }
+      `}</style>
     </span>
   );
 }

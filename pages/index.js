@@ -10,7 +10,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Shell from '../components/Shell';
 import SymbolPanel from '../components/SymbolPanel';
-import { Stars, StatePill, SetupPill, RegimePill, Progress, Empty } from '../components/bits';
+import {
+  Stars, StatePill, SetupPill, RegimePill, Progress, Empty, TrendCount, DataFlags,
+} from '../components/bits';
 import { api, fmt, useBridge, onProgress, SETUP_LABEL } from '../ui/api';
 import {
   NumField,
@@ -33,6 +35,7 @@ const COLUMNS = [
   { key: 'setup', label: 'Setup', left: true, sort: false },
   { key: 'state', label: 'State', left: true, sort: false },
   { key: 'stars', label: 'Rating' },
+  { key: 'trendTemplate', label: 'Trend' },
   { key: 'price', label: 'Price' },
   { key: 'changePct', label: 'Chg' },
   { key: 'pivot', label: 'Trigger' },
@@ -234,6 +237,30 @@ export default function ScannerPage() {
                 </span>
               </div>
 
+              {result.error && (
+                <div className="banner err">
+                  {result.message} Nothing below is a result — the scan could not read the store, which is not
+                  the same as the store being empty. If a sync is running, wait for it to finish and scan again.
+                </div>
+              )}
+
+              {result.counts.adjSuspect > 0 && (
+                <div className="banner err">
+                  {result.counts.adjSuspect === 1 ? 'One row sits' : `${result.counts.adjSuspect} rows sit`} on a
+                  price series the store believes the provider adjusted inconsistently with itself — a stale split
+                  factor leaves a step that reads as a textbook breakout and never happened. Re-sync those symbols
+                  from the <b>Data</b> screen before acting on them.
+                </div>
+              )}
+
+              {result.counts.unknownBasis > 0 && (
+                <div className="banner warn">
+                  {result.counts.unknownBasis} of {rows.length} rows come from series whose adjustment basis was
+                  never recorded, so it is not known whether their history is split- and dividend-adjusted. The
+                  shapes are only as good as that. Re-syncing rewrites them with the basis stamped in.
+                </div>
+              )}
+
               {result.mixedDates && (
                 <div className="banner warn">
                   Rows come from more than one session:{' '}
@@ -264,10 +291,14 @@ export default function ScannerPage() {
               )}
 
               {rows.length === 0 ? (
-                <Empty title="Nothing matched">
-                  No setup passed these filters. Loosen the rating floor, add setup types, or include the{' '}
-                  <b>Building</b> state to see patterns that are still forming.
-                </Empty>
+                result.error ? (
+                  <Empty title="The scan could not run">{result.message}</Empty>
+                ) : (
+                  <Empty title="Nothing matched">
+                    No setup passed these filters. Loosen the rating floor, add setup types, or include the{' '}
+                    <b>Building</b> state to see patterns that are still forming.
+                  </Empty>
+                )
               ) : (
                 <div className="tablecard card">
                   <div className="scroll">
@@ -311,16 +342,20 @@ export default function ScannerPage() {
                           <tr key={`${r.symbol}-${r.setup}-${i}`} onClick={() => setSelected(r)}>
                             <td className="left">
                               <span className="sym">{r.symbol}</span>
+                              <DataFlags row={r} />
                               <span className="co">{r.name}</span>
                             </td>
                             <td className="left">
-                              <SetupPill setup={r.setup} />
+                              <SetupPill setup={r.setup} also={r.alsoSetups} />
                             </td>
                             <td className="left">
                               <StatePill state={r.state} />
                             </td>
                             <td>
                               <Stars n={r.stars} source={r.starSource} expectedR={r.expectedR} />
+                            </td>
+                            <td>
+                              <TrendCount row={r} />
                             </td>
                             <td className="mono">{fmt.money(r.price)}</td>
                             <td className={`mono ${r.changePct > 0 ? 'pos' : r.changePct < 0 ? 'neg' : ''}`}>
@@ -706,17 +741,20 @@ function Toggle({ label, checked, onChange, hint }) {
 
 function exportCSV(rows) {
   const head = [
-    'Symbol', 'Name', 'Setup', 'State', 'Stars', 'Score', 'Price', 'Chg%', 'Trigger', 'ToTrigger%',
-    'Stop', 'Risk%', 'RR', 'Target3R', 'RS', 'ADR%', 'DollarVol', 'VsHigh%', 'Notes',
+    'Symbol', 'Name', 'Setup', 'AlsoSetups', 'State', 'Stars', 'Score', 'Trend', 'Price', 'Chg%',
+    'Trigger', 'ToTrigger%', 'Stop', 'Risk%', 'RR', 'Target3R', 'RS', 'ADR%', 'DollarVol', 'VsHigh%',
+    'PriceBasis', 'BarLagDays', 'Notes',
   ];
   const body = rows.map((r) =>
     [
       r.symbol,
       `"${(r.name ?? '').replace(/"/g, '""')}"`,
       r.setup,
+      `"${(r.alsoSetups ?? []).join('; ')}"`,
       r.state,
       r.stars,
       r.score,
+      `${r.trendTemplate}/${r.features?.trendTemplateSize ?? 9}`,
       r.price,
       r.changePct,
       r.pivot,
@@ -729,6 +767,8 @@ function exportCSV(rows) {
       r.adr,
       Math.round(r.dollarVol),
       r.distHighPct,
+      r.adjSuspect ? 'SUSPECT' : (r.adjBasis ?? ''),
+      r.barLagDays ?? 0,
       `"${(r.notes ?? []).join('; ').replace(/"/g, '""')}"`,
     ].join(','),
   );
