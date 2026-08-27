@@ -229,7 +229,12 @@ export function runBacktest(opts = {}) {
       calibrationSource: opts.calibration ? 'supplied' : 'none (independent run)',
       elapsedSec: +((Date.now() - t0) / 1000).toFixed(1),
       survivorshipNote:
-        'Universe is built from current listings; delisted companies are absent, which biases absolute returns upward. Relative comparisons between setups, score bands and regimes are the reliable output.',
+        'Universe is built from current listings and filtered on CURRENT market cap and liquidity, so delisted ' +
+        'companies are absent and a stock that was small three years ago is included on the strength of what it ' +
+        'became. Absolute returns are biased upward by both. The bias also reaches two things this note used to ' +
+        'claim were safe: relative-strength rank is computed against surviving symbols only, so a historical rank ' +
+        'of 90 means "top decile of the names still listed today", and universe breadth feeds the regime score the ' +
+        'same way. Comparisons between setups and score bands are the least affected output, not an unaffected one.',
     },
   };
 }

@@ -127,7 +127,14 @@ export function indicatorsFor(data, symbol) {
  * Universe-wide relative-strength ranks (1-99) at a given day.
  *
  * IBD-style: the weighted four-quarter performance of every symbol is ranked
- * against every other symbol as of that day. Computing this per bar during a
+ * against every other symbol as of that day.
+ *
+ * Survivorship, stated where it happens: "every other symbol" means every
+ * symbol in the store today. The names that fell 80% and delisted are not in
+ * the distribution, so a historical rank of 90 is the top decile of the
+ * survivors rather than of the market at the time, and every historical rank is
+ * understated for the names that made it. Fixing this needs a point-in-time
+ * universe, which needs archived listing files the app does not keep. Computing this per bar during a
  * backtest would be O(n^2 log n), so the backtester asks for a set of ranking
  * days (one per month) and interpolates between them.
  *
