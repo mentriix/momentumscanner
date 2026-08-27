@@ -12,6 +12,7 @@
 
 import { fetchRetry, toEpochDay, pool } from '../util.js';
 import { USER_AGENT } from '../config.js';
+import { ADJ } from '../store.js';
 
 const HOSTS = ['https://query1.finance.yahoo.com', 'https://query2.finance.yahoo.com'];
 let hostIdx = 0;
@@ -27,6 +28,13 @@ export const id = 'yahoo';
 export const label = 'Yahoo Finance';
 export const needsKey = false;
 export const capabilities = { daily: true, quotes: true, bulkDaily: false, intraday: true };
+
+/**
+ * v8/chart returns a raw close plus an adjclose carrying both splits and
+ * dividends, and `daily` puts that adjclose in `ac`. store.applyAdjustment
+ * back-adjusts O/H/L/V onto it, so the stored basis is split+dividend.
+ */
+export const adjustment = ADJ.SPLIT_DIV;
 
 /** Yahoo wants BRK.B as BRK-B. */
 export const toVendor = (sym) => sym.replace(/\./g, '-');

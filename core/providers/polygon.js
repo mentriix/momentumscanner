@@ -15,6 +15,7 @@
 
 import { fetchRetry, toEpochDay, sleep, epochDayToISO } from '../util.js';
 import { getSettings } from '../config.js';
+import { ADJ } from '../store.js';
 
 const BASE = 'https://api.polygon.io';
 
@@ -22,6 +23,9 @@ export const id = 'polygon';
 export const label = 'Polygon.io (key, bulk market snapshots)';
 export const needsKey = true;
 export const capabilities = { daily: true, quotes: true, bulkDaily: true, intraday: true };
+
+/** `adjusted=true` applies splits only — Polygon does not adjust for dividends. */
+export const adjustment = ADJ.SPLIT;
 
 export const toVendor = (sym) => sym.replace(/\./g, '.');
 

@@ -16,16 +16,20 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadState, trackState } from './windowState.js';
+import { createBridge } from './bridge.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '..');
 const isDev = process.env.MSCAN_DEV === '1';
 
 let mainWindow = null;
-let worker = null;
 let staticServer = null;
-let nextRequestId = 1;
-const pending = new Map();
+
+/**
+ * The worker bridge lives in bridge.js so its lifecycle rules can be tested
+ * without Electron — see the invariant documented there and test/bridge.test.js.
+ */
+let bridge = null;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Worker bridge
@@ -41,45 +45,26 @@ function dataRoot() {
 }
 
 function startWorker() {
-  const dataRoot_ = dataRoot();
-  worker = new Worker(new URL('./worker.js', import.meta.url), {
-    workerData: { dataRoot: dataRoot_ },
+  bridge = createBridge({
+    workerUrl: new URL('./worker.js', import.meta.url),
+    workerData: { dataRoot: dataRoot() },
     resourceLimits: { maxOldGenerationSizeMb: 4096 },
-  });
+    onProgress: ({ id, payload }) => mainWindow?.webContents.send('job:progress', { id, payload }),
+    onFatal: ({ reason, error, lost }) => {
+      dialog.showErrorBox(
+        'Engine error',
+        `${error?.message ?? `The analysis engine ${reason}.`}
 
-  worker.on('message', (msg) => {
-    if (msg.type === 'ready') return;
-    const entry = pending.get(msg.id);
-    if (!entry) return;
-
-    if (msg.type === 'progress') {
-      mainWindow?.webContents.send('job:progress', { id: msg.id, payload: msg.payload });
-      return;
-    }
-    pending.delete(msg.id);
-    if (msg.type === 'error') entry.reject(new Error(msg.message));
-    else entry.resolve(msg.payload);
-  });
-
-  worker.on('error', (err) => {
-    for (const { reject } of pending.values()) reject(err);
-    pending.clear();
-    dialog.showErrorBox('Engine error', `${err.message}\n\nThe analysis engine will restart.`);
-    startWorker();
-  });
-
-  worker.on('exit', (code) => {
-    if (code !== 0 && !app.isQuiting) startWorker();
+` +
+          `${lost} in-flight request${lost === 1 ? '' : 's'} failed. The engine has restarted — run the action again.`,
+      );
+    },
   });
 }
 
 function call(method, args) {
-  return new Promise((resolve, reject) => {
-    if (!worker) return reject(new Error('Engine not running'));
-    const id = nextRequestId++;
-    pending.set(id, { resolve, reject });
-    worker.postMessage({ id, method, args });
-  });
+  if (!bridge) return Promise.reject(new Error('Engine not running'));
+  return bridge.call(method, args);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -109,8 +94,13 @@ function serveStatic(root) {
         if (rel.endsWith('/')) rel += 'index.html';
 
         // Contain every request inside the export directory.
+        //
+        // A startsWith comparison is not containment: with root ".../out", the
+        // path ".../outsider/x" passes it. Ask for the relative path instead —
+        // anything outside begins with ".." or is absolute.
         let file = path.join(root, rel);
-        if (!path.resolve(file).startsWith(path.resolve(root))) {
+        const relToRoot = path.relative(path.resolve(root), path.resolve(file));
+        if (relToRoot.startsWith('..') || path.isAbsolute(relToRoot)) {
           res.writeHead(403).end('Forbidden');
           return;
         }
@@ -412,6 +402,10 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   app.isQuiting = true;
-  worker?.terminate();
+  bridge?.stop();
+  // close() stops accepting new sockets but waits on keep-alive connections,
+  // which the renderer holds open — without this the process can outlive the
+  // window it was serving.
+  staticServer?.closeAllConnections?.();
   staticServer?.close();
 });

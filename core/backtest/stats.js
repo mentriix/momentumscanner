@@ -12,7 +12,52 @@
  * only unit that lets a 2% stop and a 9% stop be compared.
  */
 
-import { mean, median, round } from '../util.js';
+import { mean, median, round, epochDayToISO } from '../util.js';
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Uncertainty
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Standard error of a mean R, allowing for trades that are not independent.
+ *
+ * A three-year run of this strategy enters roughly 31 positions a day. Those
+ * are not 31 independent draws: they share the day's market move, they share a
+ * regime, and they frequently share a sector. The plain sqrt(n) formula treats
+ * them as independent anyway, which is what turned a 0.098R edge into a
+ * t-statistic of 8.27 — an arithmetic result, not an empirical one.
+ *
+ * Clustering by entry day is the standard remedy and the right unit here,
+ * because the shared shock is the trading session. The estimator is the usual
+ * cluster-robust sandwich for a sample mean:
+ *
+ *     Var(mean) = [G/(G-1)] * SUM_g (SUM_{i in g} e_i)^2 / n^2 ,  e_i = r_i - mean
+ *
+ * With one trade per cluster it collapses to the independent formula, so it is
+ * never worse than what it replaces — it just stops pretending when the trades
+ * pile up on a handful of days.
+ *
+ * @param {number[]} values
+ * @param {Array<number|string>} clusters  cluster key per value, same order
+ */
+export function clusteredStderr(values, clusters) {
+  const n = values.length;
+  if (n < 2) return 0;
+  const m = mean(values);
+
+  const sums = new Map();
+  for (let i = 0; i < n; i++) {
+    const k = clusters[i];
+    sums.set(k, (sums.get(k) ?? 0) + (values[i] - m));
+  }
+  const G = sums.size;
+  if (G < 2) return 0;
+
+  let acc = 0;
+  for (const s of sums.values()) acc += s * s;
+  const varMean = (G / (G - 1)) * (acc / (n * n));
+  return varMean > 0 ? Math.sqrt(varMean) : 0;
+}
 
 /** Aggregate a list of trades into a stat block. */
 export function aggregate(trades) {
@@ -22,10 +67,15 @@ export function aggregate(trades) {
       trades: 0, winRate: 0, expectancyR: 0, avgWinR: 0, avgLossR: 0,
       profitFactor: 0, totalR: 0, medianR: 0, avgBarsHeld: 0,
       avgMfeR: 0, avgMaeR: 0, bestR: 0, worstR: 0, payoffRatio: 0,
+      seR: 0, tStat: 0, seRClustered: 0, tStatClustered: 0, clusters: 0,
     };
   }
 
   const rs = trades.map((t) => t.r);
+  // Entry day is the shared shock. A trade with no entryDay (a hand-built
+  // fixture) becomes its own cluster, which is the independent case.
+  const days = trades.map((t, i) => t.entryDay ?? `solo${i}`);
+  const seCl = clusteredStderr(rs, days);
   const wins = rs.filter((r) => r > 0);
   const losses = rs.filter((r) => r <= 0);
   const grossWin = wins.reduce((a, b) => a + b, 0);
@@ -49,10 +99,19 @@ export function aggregate(trades) {
     avgMaeR: round(mean(trades.map((t) => t.maeR ?? 0)), 2),
     bestR: round(Math.max(...rs), 2),
     worstR: round(Math.min(...rs), 2),
-    // Standard error of the mean R — the number that says whether an
-    // expectancy is a finding or a coincidence.
+    // Two standard errors, because they answer different questions and the
+    // difference between them is itself informative.
+    //
+    // `seR` assumes independent trades. It is kept for continuity and because
+    // it is the right figure when a subset happens to be spread thinly across
+    // many days. `seRClustered` groups by entry day and is the one to quote:
+    // it is the honest measure of whether an expectancy is a finding or a
+    // coincidence, and every adoption gate in the app now uses it.
     seR: round(stderr(rs), 3),
     tStat: round(tStat(rs), 2),
+    seRClustered: round(seCl, 3),
+    tStatClustered: round(seCl > 0 ? mean(rs) / seCl : 0, 2),
+    clusters: new Set(days).size,
   };
 }
 
@@ -87,7 +146,21 @@ export function groupBy(trades, keyFn) {
 export function computeStats(trades, portfolio, { fromDay, toDay } = {}) {
   const overall = aggregate(trades);
 
-  const years = (toDay - fromDay) / 365.25;
+  // Annualise over the period the equity curve actually covers, not the period
+  // that was requested.
+  //
+  // The engine needs 260 bars of warmup before it will look at a symbol, so a
+  // run asked for three years from a store that only holds three years starts
+  // trading roughly a year late. `years` used to come from (toDay - fromDay),
+  // which on a measured run reported 2.98 years for a curve spanning 2.06 —
+  // and CAGR, being the number that divides by it, came out a third too low.
+  // Calmar inherited the error. The curve knows its own span; ask it.
+  const curve = portfolio.curve ?? [];
+  const activeFrom = curve.length ? curve[0].day : fromDay;
+  const activeTo = curve.length ? curve[curve.length - 1].day : toDay;
+  const years = (activeTo - activeFrom) / 365.25;
+  const requestedYears = (toDay - fromDay) / 365.25;
+
   const totalReturn = portfolio.startEquity > 0
     ? ((portfolio.endEquity - portfolio.startEquity) / portfolio.startEquity) * 100
     : 0;
@@ -106,12 +179,21 @@ export function computeStats(trades, portfolio, { fromDay, toDay } = {}) {
       totalReturnPct: round(totalReturn, 1),
       cagrPct: round(cagr, 1),
       maxDrawdownPct: portfolio.maxDrawdownPct,
+      maxRealisedDrawdownPct: portfolio.maxRealisedDrawdownPct ?? portfolio.maxDrawdownPct,
       calmar: round(portfolio.maxDrawdownPct < 0 ? cagr / Math.abs(portfolio.maxDrawdownPct) : 0, 2),
       sharpe: round(sharpe, 2),
       tradesTaken: portfolio.taken.length,
+      // The portfolio limits mean these figures rest on a small fraction of the
+      // signal log. Showing the ratio stops a 247-trade equity curve reading as
+      // if it were the 15,628-trade sample beside it.
+      signalTrades: trades.length,
+      takenPct: trades.length ? round((portfolio.taken.length / trades.length) * 100, 1) : 0,
       rejectedSlots: portfolio.rejectedSlots,
       rejectedDup: portfolio.rejectedDup,
       years: round(years, 2),
+      requestedYears: round(requestedYears, 2),
+      activeFrom: epochDayToISO(activeFrom),
+      activeTo: epochDayToISO(activeTo),
     },
     bySetup: groupBy(trades, (t) => t.setup),
     byStars: groupBy(trades, (t) => t.stars),
@@ -195,4 +277,98 @@ export function embargoEdge(trades) {
   const cutoff = lastDay - horizon;
   const kept = trades.filter((t) => t.entryDay <= cutoff);
   return { kept, horizon, cutoff, dropped: trades.length - kept.length };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Research splits
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Split a trade log into FIT / SELECT / REPORT, purged and embargoed.
+ *
+ * Every consumer used to carve its own `sorted.slice(0, cut)` at the same
+ * point, which produced two problems the audit found.
+ *
+ * The first was that nothing separated the segments. Trades entered on one day
+ * landed on both sides of an index cut, and a position entered just before the
+ * boundary stayed open for up to a full holding period afterwards — so the last
+ * weeks of training and the first weeks of testing shared not just a regime but
+ * literal price bars. That is fixed here by splitting on a DATE rather than an
+ * index (so a day cannot straddle), by PURGING any trade whose position was
+ * still open when the next segment began, and by EMBARGOING a short gap after
+ * each boundary.
+ *
+ * The second was that the same holdout was consumed three times in one
+ * calibration — weights were adopted on it, then the model was adopted on it,
+ * then the star bands were cut across it. Three segments fix that by giving
+ * each job its own job:
+ *
+ *   FIT     build things: lift tables, bucket edges, band boundaries, weights
+ *   SELECT  choose between things: alpha, band count, whether to adopt at all
+ *   REPORT  measure things: every statistic shown to the user, and nothing else
+ *
+ * REPORT never influences a parameter. It carries exactly one bit back — a veto
+ * if it flatly contradicts SELECT — because shipping a rating that the final
+ * holdout rejects would be worse than the leakage of that single bit.
+ *
+ * The embargo is the larger of López de Prado's 1%-of-span rule and the median
+ * holding period, which is what actually governs how long two trades can share
+ * information. The maximum holding period would be more conservative still, but
+ * at 172 days against a two-year sample it consumes half the study.
+ *
+ * @param {Array} trades  resolved trades, each with entryDay and exitDay
+ * @param {object} opts
+ * @param {number[]} [opts.weights=[0.5,0.2,0.3]] share of trades per segment
+ * @returns {{fit:Array, select:Array, report:Array, bounds:object, embargoDays:number, purged:number}}
+ */
+export function splitTrades(trades, { weights = [0.5, 0.2, 0.3] } = {}) {
+  const sorted = [...trades].sort((a, b) => a.entryDay - b.entryDay);
+  const n = sorted.length;
+  const empty = { fit: [], select: [], report: [], bounds: {}, embargoDays: 0, purged: 0 };
+  if (n < 3) return empty;
+
+  const spanDays = sorted[n - 1].entryDay - sorted[0].entryDay;
+  const holds = sorted
+    .map((t) => t.exitDay - t.entryDay)
+    .filter((d) => Number.isFinite(d) && d >= 0)
+    .sort((a, b) => a - b);
+  const medianHold = holds.length ? holds[holds.length >> 1] : 0;
+  const embargoDays = Math.max(Math.ceil(spanDays * 0.01), medianHold);
+
+  // Boundary DAYS chosen from trade-count quantiles, so the segments are
+  // balanced, but applied as dates so no day is split across two segments.
+  const dayAt = (frac) => sorted[Math.min(n - 1, Math.floor(n * frac))].entryDay;
+  const b1 = dayAt(weights[0]);
+  const b2 = dayAt(weights[0] + weights[1]);
+
+  const fitRaw = sorted.filter((t) => t.entryDay < b1);
+  const selRaw = sorted.filter((t) => t.entryDay >= b1 + embargoDays && t.entryDay < b2);
+  const repRaw = sorted.filter((t) => t.entryDay >= b2 + embargoDays);
+
+  // Purge: a trade whose position was still open when the next segment began
+  // shares bars with it and cannot be used to fit or select against it.
+  const fit = fitRaw.filter((t) => t.exitDay < b1);
+  const select = selRaw.filter((t) => t.exitDay < b2);
+  const report = repRaw;
+
+  return {
+    fit,
+    select,
+    report,
+    bounds: { fitEnd: b1, selectStart: b1 + embargoDays, selectEnd: b2, reportStart: b2 + embargoDays },
+    embargoDays,
+    purged: (fitRaw.length - fit.length) + (selRaw.length - select.length) + (n - fitRaw.length - selRaw.length - repRaw.length),
+  };
+}
+
+/**
+ * Standard error of a top-quintile-minus-bottom-quintile difference, clustered
+ * by entry day. This is the yardstick every adoption gate is measured against,
+ * so that "is this separation real?" is answered by the data's own noise rather
+ * than by a constant somebody picked.
+ */
+export function separationStderr(topTrades, bottomTrades) {
+  const seTop = clusteredStderr(topTrades.map((t) => t.r), topTrades.map((t, i) => t.entryDay ?? `a${i}`));
+  const seBot = clusteredStderr(bottomTrades.map((t) => t.r), bottomTrades.map((t, i) => t.entryDay ?? `b${i}`));
+  return Math.sqrt(seTop * seTop + seBot * seBot);
 }

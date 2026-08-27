@@ -7,7 +7,7 @@
  * things about to move is more useful than a list of things that already did.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Shell from '../components/Shell';
 import SymbolPanel from '../components/SymbolPanel';
 import { Stars, StatePill, SetupPill, RegimePill, Progress, Empty } from '../components/bits';
@@ -22,24 +22,11 @@ import {
   compactNumber,
   parseCompact,
 } from '../components/controls';
-import { loadPrefs, savePrefs, putScan, getScan, lastScan, initPrefs } from '../ui/prefs';
+import { loadPrefs, savePrefs, putScan, getScan, lastScan, initPrefs, storeStamp } from '../ui/prefs';
 
-const ALL_SETUPS = ['VCP', 'FLAT_BASE', 'CUP_HANDLE', 'HTF', 'EP', 'MA_PULLBACK', 'POCKET_PIVOT', 'INSIDE_COIL'];
-const ALL_STATES = ['TRIGGERED', 'IMMINENT', 'FORMING', 'EXTENDED'];
+import { ALL_SETUPS, ALL_STATES, defaultFilters } from '../core/filters.js';
 
-const DEFAULTS = {
-  minStars: 1,
-  minRS: 0,
-  minADR: 2,
-  minDollarVolume: 2000000,
-  minPrice: 3,
-  maxPrice: 0,
-  maxRiskPct: 12,
-  requireTrendTemplate: false,
-  exchange: 'all',
-  states: ['TRIGGERED', 'IMMINENT', 'FORMING'],
-  setups: ALL_SETUPS,
-};
+const DEFAULTS = defaultFilters();
 
 const COLUMNS = [
   { key: 'symbol', label: 'Symbol', left: true },
@@ -72,7 +59,14 @@ export default function ScannerPage() {
   const [restored, setRestored] = useState(false);
   const bridge = useBridge();
 
-  useEffect(() => onProgress(setProgress), []);
+  // Which scan the visible result belongs to. Two scans can be in flight — a
+  // filter control commits and rescans without waiting for the Run button's
+  // disabled state — and whichever finished last used to win regardless of
+  // which was asked for last, leaving the table showing results for filters
+  // that were no longer selected.
+  const scanSeq = useRef(0);
+
+  useEffect(() => onProgress((payload) => setProgress(payload)), []);
 
   useEffect(() => {
     if (bridge !== true) return;
@@ -87,22 +81,28 @@ export default function ScannerPage() {
   const scan = useCallback(
     async (overrides) => {
       const active = { ...filters, ...(overrides ?? {}) };
+      const seq = ++scanSeq.current;
       setBusy(true);
       setError(null);
       setProgress(null);
       try {
         const res = await api.scan(active);
+        // A slower earlier scan must not overwrite a newer one.
+        if (seq !== scanSeq.current) return;
         setResult(res);
-        putScan(active, res);
-        api.status().then(setStatus).catch(() => {});
+        const fresh = await api.status().catch(() => null);
+        if (fresh) setStatus(fresh);
+        putScan(active, res, storeStamp(fresh ?? status));
       } catch (e) {
-        setError(e.message);
+        if (seq === scanSeq.current) setError(e.message);
       } finally {
-        setBusy(false);
-        setProgress(null);
+        if (seq === scanSeq.current) {
+          setBusy(false);
+          setProgress(null);
+        }
       }
     },
-    [filters],
+    [filters, status],
   );
 
   // Restore saved filters before anything is scanned, so the first run uses the
@@ -116,7 +116,12 @@ export default function ScannerPage() {
       const saved = loadPrefs('scanner', DEFAULTS);
       setFilters(saved);
       setSort(loadPrefs('scannerSort', { key: null, dir: 'desc' }));
-      const prior = getScan(saved) ?? lastScan();
+      // Only reuse a cached result if it belongs to the store as it stands
+      // now. Before this the page would repaint pre-sync rows and then skip
+      // its own automatic rescan, so a sync could replace every bar and the
+      // screen would never notice.
+      const stamp = storeStamp(status);
+      const prior = getScan(saved, stamp) ?? lastScan(stamp);
       if (prior) setResult(prior);
       setRestored(true);
     });
@@ -226,6 +231,35 @@ export default function ScannerPage() {
                   Star ratings are uncalibrated — they currently reflect a formula, not measured results. Run a
                   backtest and press <b>Calibrate</b> on the Backtest screen to ground them in what these setups
                   actually returned.
+                </div>
+              )}
+
+              {result.mixedDates && (
+                <div className="banner warn">
+                  Rows come from more than one session:{' '}
+                  {Object.entries(result.dateSpread ?? {})
+                    .map(([d, n]) => `${n} on ${d}`)
+                    .join(', ')}
+                  . Symbols behind the newest bar did not sync — run a sync on the <b>Data</b> screen before
+                  treating the older rows as current.
+                </div>
+              )}
+
+              {result.counts.unmeasured > 0 && (
+                <div className="banner warn">
+                  {result.counts.unmeasured} row{result.counts.unmeasured === 1 ? '' : 's'} show{' '}
+                  <b>no data</b> instead of a rating: the calibration has no historical trades for that setup or
+                  state, so no expectancy can be claimed for them.
+                </div>
+              )}
+
+              {Object.keys(result.detectorErrors ?? {}).length > 0 && (
+                <div className="banner err">
+                  Some detectors failed during this scan and produced no setups:{' '}
+                  {Object.entries(result.detectorErrors)
+                    .map(([id, n]) => `${SETUP_LABEL[id] ?? id} (${n})`)
+                    .join(', ')}
+                  . These results are incomplete.
                 </div>
               )}
 

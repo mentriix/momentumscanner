@@ -13,6 +13,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { syncHistory, storeStatus, selectSymbols, rankByLiquidity } from '../core/sync.js';
 import { runScan, symbolDetail } from '../core/scanner.js';
 import { runBacktest } from '../core/backtest/engine.js';
@@ -21,6 +22,7 @@ import { calibrateStars, readCalibration } from '../core/backtest/calibrate.js';
 import { fitWeights } from '../core/backtest/optimize.js';
 import { fitModel } from '../core/backtest/model.js';
 import { paths, getSettings, saveSettings } from '../core/config.js';
+import { defaultFilters } from '../core/filters.js';
 import { epochDayToISO } from '../core/util.js';
 
 const args = process.argv.slice(2);
@@ -75,7 +77,9 @@ switch (cmd) {
     doSettings();
     break;
   default:
-    console.log(fs.readFileSync(new URL(import.meta.url).pathname.replace(/^\//, ''), 'utf8').split('\n').slice(2, 14).join('\n').replace(/^ \* ?/gm, ''));
+    // fileURLToPath, not a hand-rolled pathname fix: the latter leaves %20 in
+    // place, so the help text vanished under any path containing a space.
+    console.log(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(2, 14).join('\n').replace(/^ \* ?/gm, ''));
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -121,12 +125,16 @@ function doStatus() {
 }
 
 function doScan() {
-  const minStars = Number(flag('stars', 1));
+  // Defaults come from the shared filter module, so a CLI scan and an app scan
+  // of the same store return the same rows. They used to disagree on five
+  // filters at once.
+  const d = defaultFilters();
+  const minStars = Number(flag('stars', d.minStars));
   const top = Number(flag('top', 30));
-  const states = String(flag('state', 'TRIGGERED,IMMINENT')).split(',');
-  const setups = flag('setup') ? String(flag('setup')).split(',') : undefined;
+  const states = flag('state') ? String(flag('state')).split(',') : d.states;
+  const setups = flag('setup') ? String(flag('setup')).split(',') : d.setups;
 
-  const res = runScan({ minStars, states, setups, minRS: Number(flag('rs', 0)) });
+  const res = runScan({ ...d, minStars, states, setups, minRS: Number(flag('rs', d.minRS)) });
   if (res.message) {
     console.log(`\n  ${res.message}`);
     return;
@@ -384,7 +392,7 @@ function doDetail(symbol) {
     return;
   }
   for (const s of d.setups) {
-    console.log(`\n  ${s.type}  ${s.state}  ${'★'.repeat(s.stars)}  score ${s.score}`);
+    console.log(`\n  ${s.type}  ${s.state}  ${starText(s.stars)}  score ${s.score}`);
     console.log(`    pivot ${s.pivot.toFixed(2)}  stop ${s.stop.toFixed(2)}  risk ${s.riskPct.toFixed(1)}%  to pivot ${s.distToPivotPct.toFixed(1)}%`);
     console.log(`    ${s.notes.join('; ')}`);
     if (s.hist) console.log(`    history at ${s.stars}★: ${s.hist.trades} trades, ${s.hist.winRate}% win, ${s.hist.expectancyR}R`);

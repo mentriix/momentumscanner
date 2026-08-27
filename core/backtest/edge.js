@@ -23,7 +23,7 @@
  */
 
 import { mean, round } from '../util.js';
-import { aggregate } from './stats.js';
+import { aggregate, embargoEdge, splitTrades } from './stats.js';
 
 const CATEGORICAL = ['setup', 'state', 'regime'];
 
@@ -43,23 +43,51 @@ export function mineEdges(trades, opts = {}) {
     topSingles = 14,
   } = opts;
 
-  if (trades.length < minSample * 2) {
-    return { error: `Not enough trades to mine (${trades.length}); need at least ${minSample * 2}.`, singles: [], pairs: [] };
+  // The same two guards every other consumer of the trade log applies, and
+  // that this module alone was missing.
+  //
+  // A censored trade's R is a snapshot of an open position, not an outcome; and
+  // dropping them without also cutting back the data edge leaves a tail made
+  // almost entirely of whatever resolved fastest, which is losses. embargoEdge
+  // records what that measured: -0.55R on a 17.6% win rate against +0.13R over
+  // the three years before it. Because the holdout here is the newest slice,
+  // that tail WAS the holdout — the column the UI tells the user to check
+  // before believing a row.
+  const resolved = trades.filter((t) => Number.isFinite(t.r) && !t.censored);
+  const embargo = embargoEdge(resolved);
+  const usable = embargo.kept;
+
+  if (usable.length < minSample * 2) {
+    return {
+      error:
+        `Not enough resolved trades to mine (${usable.length} of ${trades.length} after dropping open ` +
+        `positions and a ${embargo.horizon}-day data edge); need at least ${minSample * 2}.`,
+      singles: [],
+      pairs: [],
+    };
   }
 
-  // Chronological split: search on the older trades, verify on the newer ones.
-  const sorted = [...trades].sort((a, b) => a.entryDay - b.entryDay);
-  const cut = Math.floor(sorted.length * (1 - holdoutPct / 100));
-  const train = holdoutPct > 0 ? sorted.slice(0, cut) : sorted;
-  const holdout = holdoutPct > 0 ? sorted.slice(cut) : [];
+  // Chronological split, purged and embargoed: search on the older trades,
+  // verify on newer ones that do not share price bars with them.
+  const split = splitTrades(usable);
+  const train = holdoutPct > 0 ? [...split.fit, ...split.select] : usable;
+  const holdout = holdoutPct > 0 ? split.report : [];
 
   const baseline = aggregate(train);
   const baseR = train.map((t) => t.r);
 
-  const conditions = buildConditions(train, maxConditions);
+  const built = buildConditions(train, maxConditions);
+  const conditions = built.conditions;
+
+  // Every condition examined is a hypothesis, whether or not it survived the
+  // sample-size filter. Counting only survivors made the Bonferroni bar
+  // systematically too lenient, in the one module whose stated purpose is to
+  // resist exactly this error.
+  let hypotheses = 0;
 
   const singles = [];
   for (const cond of conditions) {
+    hypotheses++;
     const inside = train.filter(cond.test);
     if (inside.length < minSample) continue;
     const outside = train.filter((t) => !cond.test(t));
@@ -89,6 +117,7 @@ export function mineEdges(trades, opts = {}) {
       const cb = conditions.find((c) => c.id === positives[b].id);
       if (!ca || !cb) continue;
       if (ca.field === cb.field) continue; // two cuts on the same field is not an interaction
+      hypotheses++;
       const test = (t) => ca.test(t) && cb.test(t);
       const inside = train.filter(test);
       if (inside.length < minSample) continue;
@@ -114,7 +143,7 @@ export function mineEdges(trades, opts = {}) {
   }
   pairs.sort((a, b) => b.expectancyR - a.expectancyR);
 
-  const tested = singles.length + pairs.length;
+  const tested = hypotheses;
   const bonferroniT = tested > 0 ? criticalT(0.05 / tested) : 2.0;
 
   return {
@@ -126,6 +155,15 @@ export function mineEdges(trades, opts = {}) {
       trainTrades: train.length,
       holdoutTrades: holdout.length,
       conditionsTested: tested,
+      conditionsReported: singles.length + pairs.length,
+      // Non-zero means the search space was cut short and some conditions were
+      // never examined, so the absence of a finding is not evidence of absence.
+      conditionsTruncated: built.truncated,
+      resolvedTrades: usable.length,
+      droppedUnresolved: trades.length - resolved.length,
+      embargoDays: embargo.horizon,
+      embargoDropped: embargo.dropped,
+      purged: split.purged,
       minSample,
       significantAt: 2.0,
       bonferroniT: round(bonferroniT, 2),
@@ -268,16 +306,23 @@ function buildConditions(trades, maxConditions) {
     }
   }
 
-  // De-duplicate identical thresholds and cap the search space.
+  // De-duplicate identical thresholds and cap the search space. The cap is a
+  // real limit on what gets tested, in an order that depends on which features
+  // happen to appear on the earliest trades, so the caller is told when it bit
+  // rather than left to assume the whole space was covered.
   const seen = new Set();
   const out = [];
+  let truncated = 0;
   for (const c of conds) {
     if (seen.has(c.id)) continue;
     seen.add(c.id);
+    if (out.length >= maxConditions) {
+      truncated++;
+      continue;
+    }
     out.push(c);
-    if (out.length >= maxConditions) break;
   }
-  return out;
+  return { conditions: out, truncated };
 }
 
 const TOP_LEVEL_NUMERIC = ['score', 'stars', 'rsRank', 'regimeScore'];

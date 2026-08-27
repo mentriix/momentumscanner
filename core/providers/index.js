@@ -13,6 +13,7 @@ import * as alpaca from './alpaca.js';
 import * as polygon from './polygon.js';
 import * as tiingo from './tiingo.js';
 import { getSettings } from '../config.js';
+import { ADJ } from '../store.js';
 
 export const REGISTRY = { yahoo, nasdaq, alpaca, polygon, tiingo };
 
@@ -21,6 +22,7 @@ export const PROVIDER_INFO = Object.values(REGISTRY).map((p) => ({
   label: p.label,
   needsKey: p.needsKey,
   capabilities: p.capabilities,
+  adjustment: p.adjustment ?? ADJ.UNKNOWN,
 }));
 
 /** Consecutive-failure counters; a provider is benched at 6. */
@@ -63,6 +65,13 @@ function strike(p, err) {
  * Daily bars for one symbol, trying each provider in order.
  * Returns [] when every provider says the symbol simply has no data,
  * and throws only when all of them errored.
+ *
+ * The `adjustment` field is not decoration. Providers disagree about what a
+ * close means — see each module's `adjustment` export — and the sync layer
+ * needs to know which convention produced these rows before it may append
+ * them to a file written under a different one.
+ *
+ * @returns {Promise<{rows:Array, source:string|null, adjustment:number}>}
  */
 export async function daily(symbol, range) {
   const providers = chain('daily');
@@ -75,7 +84,7 @@ export async function daily(symbol, range) {
       const rows = await p.daily(symbol, range);
       if (rows && rows.length) {
         strikes.set(p.id, 0);
-        return { rows, source: p.id };
+        return { rows, source: p.id, adjustment: p.adjustment ?? ADJ.UNKNOWN };
       }
       sawEmpty = true;
     } catch (err) {
@@ -83,7 +92,7 @@ export async function daily(symbol, range) {
       strike(p, err);
     }
   }
-  if (sawEmpty) return { rows: [], source: null };
+  if (sawEmpty) return { rows: [], source: null, adjustment: ADJ.UNKNOWN };
   throw lastErr ?? new Error(`no data for ${symbol}`);
 }
 
@@ -99,7 +108,7 @@ export async function dailyMany(symbols, range, opts) {
       const m = await p.dailyMany(symbols, { ...range, ...opts });
       if (m && m.size) {
         strikes.set(p.id, 0);
-        return { map: m, source: p.id };
+        return { map: m, source: p.id, adjustment: p.adjustment ?? ADJ.UNKNOWN };
       }
     } catch (err) {
       strike(p, err);

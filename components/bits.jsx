@@ -2,18 +2,47 @@
  * Small shared display pieces: stars, state pills, stat blocks, progress.
  */
 
-import { STATE_LABEL, SETUP_LABEL } from '../ui/api';
+import { STATE_LABEL, SETUP_LABEL, STAR_SOURCE_LABEL, isCalibratedSource } from '../ui/api';
 
 /**
- * Star rating. `source` matters: an uncalibrated rating is drawn hollow and
- * says so on hover, because it is a formula's opinion rather than a measured
- * result.
+ * Star rating.
+ *
+ * `source` decides how it is drawn, and the predicate behind that used to be
+ * `source === 'model'` alone — so a rating from real backtest-derived score
+ * bands rendered hollow and told the user to go and run the backtest they had
+ * already run, while the page banner used a different test and stayed silent.
+ * Both now read the same taxonomy.
+ *
+ * `n === null` is its own state: the calibration has no observations at all for
+ * this setup or state, which is neither a high rating nor a low one. It is
+ * drawn as a dash rather than as stars, because there is nothing to award.
  */
 export function Stars({ n, source, expectedR, size = 13 }) {
-  const calibrated = source === 'model';
+  const calibrated = isCalibratedSource(source);
+  const label = STAR_SOURCE_LABEL[source] ?? 'uncalibrated';
+
+  if (n == null) {
+    return (
+      <span className="none" title={`No historical trades for this setup or state — ${label}. The rating is withheld rather than guessed.`}>
+        no data
+        <style jsx>{`
+          .none {
+            font-size: 0.7rem;
+            letter-spacing: 0.04em;
+            color: var(--fg-3);
+            border: 1px dashed var(--b2);
+            border-radius: 3px;
+            padding: 1px 5px;
+            white-space: nowrap;
+          }
+        `}</style>
+      </span>
+    );
+  }
+
   const title = calibrated
-    ? `${n}/5 — banded by measured expected return${Number.isFinite(expectedR) ? ` (${expectedR > 0 ? '+' : ''}${expectedR.toFixed(3)}R modelled)` : ''}`
-    : `${n}/5 — uncalibrated. Run a backtest and calibrate to ground these in measured results.`;
+    ? `${n}/5 — ${label}${Number.isFinite(expectedR) ? ` (${expectedR > 0 ? '+' : ''}${expectedR.toFixed(3)}R modelled)` : ''}`
+    : `${n}/5 — ${label}. Run a backtest and calibrate to ground these in measured results.`;
 
   return (
     <span className="wrap" title={title}>

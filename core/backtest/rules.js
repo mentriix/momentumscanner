@@ -7,6 +7,8 @@
  * the bar it is made on.
  */
 
+import { DEFAULT_STATES } from '../filters.js';
+
 export const DEFAULT_RULES = {
   // Execution
   slippagePct: 0.10,       // each way, on top of the fill price
@@ -37,7 +39,9 @@ export const DEFAULT_RULES = {
   // Signal filter
   minStars: 1,
   minScore: 0,
-  states: ['IMMINENT', 'FORMING'], // states a signal may be in on the setup bar
+  // States a signal may be in on the setup bar. Shared with the scanner — see
+  // core/filters.js for why TRIGGERED belongs here and what its absence cost.
+  states: [...DEFAULT_STATES],
 };
 
 export const EXIT_REASON = {
@@ -68,6 +72,12 @@ export function simulateTrade(s, track, sigIdx, signal, rules, maxWaitBars = 10)
   const comm = rules.commissionPct / 100;
 
   // ── Find the trigger bar ────────────────────────────────────────────────
+  //
+  // The pivot is tested before the stop, so a bar that touched both is treated
+  // as triggered rather than void. That ordering is deliberate: voiding would
+  // quietly delete a losing trade from the sample, while triggering records it
+  // and hands it to the stop logic below, which closes it at -1R. When daily
+  // bars cannot say which price came first, the sample must keep the loser.
   let entryIdx = -1;
   for (let k = sigIdx + 1; k <= Math.min(sigIdx + maxWaitBars, s.n - 1); k++) {
     if (s.h[k] >= pivot) {
@@ -114,13 +124,26 @@ export function simulateTrade(s, track, sigIdx, signal, rules, maxWaitBars = 10)
     if (hiR > mfeR) mfeR = hiR;
     if (loR < maeR) maeR = loR;
 
-    // 1. Stop — checked first; on the entry bar only after the fill.
-    if (low <= stop && k > entryIdx) {
-      return close_(k, Math.min(s.o[k], stop), movedToBE ? EXIT_REASON.BREAKEVEN : EXIT_REASON.STOP);
-    }
-    if (k === entryIdx && low <= stop && s.o[k] > stop) {
-      // Triggered and stopped on the same bar — assume the stop filled.
-      return close_(k, stop, EXIT_REASON.STOP);
+    // 1. Stop — checked first, on every bar including the entry bar.
+    //
+    // The entry bar used to carry an extra condition, `s.o[k] > stop`, meant to
+    // say "we opened above the stop, so the low happened while we held". It had
+    // no else branch, so a bar that opened at or below the stop and then rallied
+    // through the pivot matched neither case and the position simply ran on. A
+    // recorded example: open 88, low 86, high 112, pivot 105, stop 90 — booked
+    // +1.70R on a trade whose stop had traded before it ever showed a profit.
+    //
+    // A daily bar cannot say whether the low came before or after the fill, so
+    // the rule is the conservative one and it is the same on every bar: if the
+    // stop traded, the position is out.
+    if (low <= stop) {
+      // Where the exit fills depends on whether we were holding at the open.
+      // On a later bar a gap straight through the stop fills at the open, which
+      // is worse than the stop and is what actually happens. On the entry bar
+      // we were not in the position at the open — price came back up through
+      // the pivot to fill us — so the only defensible exit is the stop itself.
+      const fill = k === entryIdx ? stop : Math.min(s.o[k], stop);
+      return close_(k, fill, movedToBE ? EXIT_REASON.BREAKEVEN : EXIT_REASON.STOP);
     }
 
     // 2. Partial profit.
@@ -173,6 +196,25 @@ export function simulateTrade(s, track, sigIdx, signal, rules, maxWaitBars = 10)
     const netExit = exitPx * (1 - slip - comm);
     const openR = ((netExit - entry) / risk) * remaining;
     const totalR = banked + openR;
+
+    // Mark-to-market path: R on the close of every bar the position was held,
+    // with the final bar carrying the realised figure. The portfolio pass needs
+    // this to value open positions — without it an equity curve only moves on
+    // exit days, and the drawdown it reports is a closed-trade drawdown that
+    // cannot see a portfolio ten positions deep in a decline.
+    const pathDays = [];
+    const pathR = [];
+    for (let j = entryIdx; j <= k; j++) {
+      pathDays.push(s.t[j]);
+      if (j === k) {
+        pathR.push(totalR);
+      } else {
+        // Unrealised, net of the cost of getting out at that close.
+        const mark = s.c[j] * (1 - slip - comm);
+        pathR.push(banked + ((mark - entry) / risk) * remaining);
+      }
+    }
+
     return {
       symbol: s.symbol,
       entryIdx,
@@ -188,6 +230,8 @@ export function simulateTrade(s, track, sigIdx, signal, rules, maxWaitBars = 10)
       pnlPct: ((netExit - entry) / entry) * 100,
       mfeR,
       maeR,
+      pathDays,
+      pathR,
       reason,
       partialTaken: partialDone,
       // Still open when the data ran out: the outcome is truncated, not

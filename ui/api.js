@@ -58,6 +58,7 @@ export const api = {
   calibrate: (args) => call('calibrate', args),
   clearCalibration: () => call('clearCalibration'),
   prune: () => call('prune'),
+  validateStore: () => call('validateStore'),
   getPrefs: () => call('getPrefs'),
   putPrefs: (all) => call('putPrefs', all),
   info: () => (hasBridge() ? window.scanner.info() : Promise.resolve({ version: 'dev', dataDir: '-', dev: true })),
@@ -110,6 +111,21 @@ export const SETUP_LABEL = {
   POCKET_PIVOT: 'Pocket Pivot',
   INSIDE_COIL: 'Inside Coil',
 };
+
+/**
+ * How a star rating was arrived at. Mirrors STAR_SOURCE in core/scoring.js —
+ * duplicated rather than imported because that module pulls in node:fs.
+ */
+export const STAR_SOURCE_LABEL = {
+  model: 'banded by measured expected return',
+  'calibrated:type': 'score bands measured for this setup',
+  calibrated: 'score bands measured across all setups',
+  default: 'uncalibrated — a formula, not a measurement',
+  unmeasured: 'no historical trades for this setup or state',
+};
+
+const CALIBRATED_SOURCES = new Set(['model', 'calibrated', 'calibrated:type']);
+export const isCalibratedSource = (source) => CALIBRATED_SOURCES.has(source);
 
 export const STATE_LABEL = {
   TRIGGERED: 'Breaking out',

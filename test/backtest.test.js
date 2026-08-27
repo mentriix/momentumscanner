@@ -48,6 +48,14 @@ test('embargoEdge survives an empty log', () => {
  * 200/400/600/800 and straddle them; the boundaries that actually separate the
  * groups are 100/400/600/850. The two in the middle are the ones the old
  * objective could not see, because it read only the top and bottom bands.
+ *
+ * Entry days are spread over a year and interleaved across the plateaus. The
+ * spread is needed because calibration now splits the log by date and reports
+ * band statistics on a segment the boundary search never saw; the interleaving
+ * is needed because a plateau confined to one stretch of the calendar would sit
+ * entirely inside one segment, and the search would never see the boundary it
+ * is being asked to find. Score and time are independent here, which is the
+ * assumption the split is entitled to make.
  */
 function plateauTrades() {
   const plateaus = [[100, -0.3], [300, -0.1], [200, 0.0], [250, 0.15], [150, 0.4]];
@@ -55,7 +63,15 @@ function plateauTrades() {
   let score = 0;
   for (const [count, r] of plateaus) {
     for (let i = 0; i < count; i++) {
-      trades.push({ score: score++, r, entryDay: 1, exitDay: 1, censored: false });
+      // Score and day must be independent, or the split does the fixture's
+      // work for it. Spreading each plateau evenly is not enough: inside a
+      // plateau the score still rises with i, so a day that also rises with i
+      // puts the plateau's high scores exclusively in the last segment and the
+      // boundary between the top two bands lands wherever the split fell. The
+      // stride is coprime with the calendar length, so consecutive scores jump
+      // 137 days and the two axes decorrelate.
+      const day = 20000 + ((i * 137) % 360);
+      trades.push({ score: score++, r, entryDay: day, exitDay: day, censored: false });
     }
   }
   return trades;
@@ -63,12 +79,12 @@ function plateauTrades() {
 
 test('band cuts find the real boundaries, including the middle two', () => {
   const cal = calibrateStars(plateauTrades(), { write: false });
-  assert.equal(cal.ok, true);
+  assert.equal(cal.ok, true, cal.reason);
   const [c1, c2, c3, c4] = cal.starCuts;
-  assert.ok(Math.abs(c1 - 100) <= 20, `first cut ${c1}, expected ~100`);
-  assert.ok(Math.abs(c2 - 400) <= 20, `second cut ${c2}, expected ~400`);
-  assert.ok(Math.abs(c3 - 600) <= 20, `third cut ${c3}, expected ~600`);
-  assert.ok(Math.abs(c4 - 850) <= 20, `fourth cut ${c4}, expected ~850`);
+  assert.ok(Math.abs(c1 - 100) <= 30, `first cut ${c1}, expected ~100`);
+  assert.ok(Math.abs(c2 - 400) <= 30, `second cut ${c2}, expected ~400`);
+  assert.ok(Math.abs(c3 - 600) <= 30, `third cut ${c3}, expected ~600`);
+  assert.ok(Math.abs(c4 - 850) <= 30, `fourth cut ${c4}, expected ~850`);
 });
 
 test('bands built on separable data are monotonic in expectancy', () => {
@@ -81,14 +97,62 @@ test('bands built on separable data are monotonic in expectancy', () => {
 
 test('no band is starved to buy an extreme mean', () => {
   const cal = calibrateStars(plateauTrades(), { write: false });
-  const total = cal.trades;
+  // Bands are reported on the holdout segment, so the floor is a share of that
+  // segment rather than of the whole log.
+  const total = cal.split.reportTrades;
   for (const k of [1, 2, 3, 4, 5]) {
     assert.ok(cal.stars[k].trades >= Math.floor(total * 0.04), `band ${k} holds only ${cal.stars[k].trades} of ${total}`);
   }
 });
 
 test('calibration refuses a sample too small to say anything', () => {
-  const cal = calibrateStars(Array.from({ length: 50 }, (_, i) => ({ score: i, r: 0.1, entryDay: 1, exitDay: 1, censored: false })), { write: false });
+  const cal = calibrateStars(Array.from({ length: 50 }, (_, i) => ({ score: i, r: 0.1, entryDay: 20000 + i, exitDay: 20000 + i, censored: false })), { write: false });
   assert.equal(cal.ok, false);
   assert.match(cal.reason, /need 200/);
+});
+
+// ── the F3 property: boundaries and the numbers about them come from ───────
+// ── different data ────────────────────────────────────────────────────────
+
+test('band statistics are measured on trades the boundary search never saw', () => {
+  const cal = calibrateStars(plateauTrades(), { write: false });
+  assert.equal(cal.ok, true, cal.reason);
+
+  const reported = Object.values(cal.stars).reduce((a, b) => a + b.trades, 0);
+  assert.ok(cal.split.searchTrades > 0 && cal.split.reportTrades > 0);
+  assert.ok(
+    reported <= cal.split.reportTrades,
+    `bands report on ${reported} trades but only ${cal.split.reportTrades} were held out`,
+  );
+  assert.ok(
+    cal.split.searchTrades + cal.split.reportTrades <= cal.trades,
+    'the segments must not overlap',
+  );
+});
+
+test('perturbing the holdout cannot move a star boundary', () => {
+  // The strongest statement of what F3 was: if the reported segment can change
+  // the cuts, then the numbers reported about those cuts are not out of sample.
+  const base = plateauTrades();
+  const calA = calibrateStars(base, { write: false });
+
+  // Reverse every outcome in the last third of the calendar. If the search set
+  // is genuinely separated, the cuts are untouched.
+  const boundary = calA.split.bounds.reportStart;
+  const perturbed = base.map((t) => (t.entryDay >= boundary ? { ...t, r: -t.r * 3 } : t));
+  const calB = calibrateStars(perturbed, { write: false });
+
+  assert.deepEqual(calB.starCuts, calA.starCuts, 'holdout outcomes leaked into the boundary search');
+  assert.notDeepEqual(calB.stars, calA.stars, 'sanity: the perturbation should change what is reported');
+});
+
+test('a log that cannot be split is refused rather than reported in-sample', () => {
+  // Every trade on one day: there is no later segment to hold out, so there is
+  // no honest way to report what the bands did.
+  const sameDay = Array.from({ length: 1000 }, (_, i) => ({
+    score: i, r: i / 1000 - 0.5, entryDay: 1, exitDay: 1, censored: false,
+  }));
+  const cal = calibrateStars(sameDay, { write: false });
+  assert.equal(cal.ok, false);
+  assert.match(cal.reason, /separated/);
 });

@@ -11,6 +11,7 @@
 
 import { fetchRetry, toEpochDay, chunk } from '../util.js';
 import { getSettings } from '../config.js';
+import { ADJ } from '../store.js';
 
 const BASE = 'https://data.alpaca.markets/v2/stocks';
 const SYMS_PER_REQ = 150;
@@ -19,6 +20,9 @@ export const id = 'alpaca';
 export const label = 'Alpaca (key, fastest)';
 export const needsKey = true;
 export const capabilities = { daily: true, quotes: true, bulkDaily: true, intraday: true };
+
+/** Requested with `adjustment: 'all'`, so the bars arrive split+dividend adjusted. */
+export const adjustment = ADJ.SPLIT_DIV;
 
 export const toVendor = (sym) => sym.replace(/\./g, '.');
 

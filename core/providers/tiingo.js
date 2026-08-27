@@ -11,6 +11,7 @@
 
 import { fetchRetry, toEpochDay, epochDayToISO } from '../util.js';
 import { getSettings } from '../config.js';
+import { ADJ } from '../store.js';
 
 const BASE = 'https://api.tiingo.com/tiingo/daily';
 
@@ -18,6 +19,9 @@ export const id = 'tiingo';
 export const label = 'Tiingo (key, cleanest EOD)';
 export const needsKey = true;
 export const capabilities = { daily: true, quotes: false, bulkDaily: false, intraday: false };
+
+/** adjOpen/High/Low/Close/Volume are split and dividend adjusted at source. */
+export const adjustment = ADJ.SPLIT_DIV;
 
 export const toVendor = (sym) => sym.replace(/\./g, '-');
 

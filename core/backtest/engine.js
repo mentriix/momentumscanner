@@ -27,7 +27,7 @@
 import { loadDataset, getRegime, latestDay, lastIndexAtOrBefore } from '../dataset.js';
 import { computeIndicators, alignBenchmark } from '../indicators.js';
 import { detectAll, DETECTOR_IDS } from '../patterns/detectors.js';
-import { scoreSetup, starsFor } from '../scoring.js';
+import { scoreSetup, starsFor, WEIGHTS } from '../scoring.js';
 import { simulateTrade, normalizeRules } from './rules.js';
 import { computeStats } from './stats.js';
 import { pctRank, epochDayToISO, isoToEpochDay } from '../util.js';
@@ -52,6 +52,21 @@ export function runBacktest(opts = {}) {
   const t0 = Date.now();
   const rules = normalizeRules(opts.rules);
   const onProgress = opts.onProgress;
+
+  // Scoring inputs are pinned, not read from disk.
+  //
+  // `scoreSetup` used to call `activeWeights()` and `starsFor` used to load
+  // calibration.json, both at signal time. That made a backtest a function of
+  // whatever the last calibration happened to leave on disk: the weights
+  // changed every score, the model changed every `stars` value, and
+  // `rules.minStars` then filtered the sample by it — so run N+1 was fitted on
+  // a log that run N's model had already shaped. Two runs of the same data with
+  // the same rules could not be compared.
+  //
+  // Defaults are the hand-set weights and no model. A caller that genuinely
+  // wants to backtest under a fitted calibration passes it in and says so.
+  const weights = opts.weights ?? WEIGHTS;
+  const calibration = opts.calibration ?? null;
 
   const data = loadDataset({ symbols: opts.symbols, onProgress });
   if (!data.series.size) throw new Error('No local data — run a sync first.');
@@ -135,15 +150,17 @@ export function runBacktest(opts = {}) {
       let bestSignal = null;
       for (const setup of setups) {
         if (!wantStates.has(setup.state)) continue;
-        const scored = scoreSetup({ s, ind, i, setup, rsRank, regimeScore: reg.score });
+        const scored = scoreSetup({ s, ind, i, setup, rsRank, regimeScore: reg.score, weights });
         if (scored.total < rules.minScore) continue;
         const { stars } = starsFor(scored.total, setup.type, {
           setup: setup.type,
           state: setup.state,
           regime: reg.label,
           features: scored.features,
-        });
-        if (stars < rules.minStars) continue;
+        }, calibration);
+        // A null rating means the calibration has no evidence for this row; it
+        // is not a low score and must not be filtered as one.
+        if (stars != null && stars < rules.minStars) continue;
         if (!bestSignal || scored.total > bestSignal.score) {
           bestSignal = {
             setup,
@@ -206,9 +223,18 @@ export function runBacktest(opts = {}) {
       setups: enabled,
       rules,
       benchmark: data.benchSymbol,
+      // Recorded so a run can be reproduced, and so a run made under a fitted
+      // calibration can never be mistaken for an independent one.
+      weightsSource: opts.weights ? 'supplied' : 'hand-set defaults',
+      calibrationSource: opts.calibration ? 'supplied' : 'none (independent run)',
       elapsedSec: +((Date.now() - t0) / 1000).toFixed(1),
       survivorshipNote:
-        'Universe is built from current listings; delisted companies are absent, which biases absolute returns upward. Relative comparisons between setups, score bands and regimes are the reliable output.',
+        'Universe is built from current listings and filtered on CURRENT market cap and liquidity, so delisted ' +
+        'companies are absent and a stock that was small three years ago is included on the strength of what it ' +
+        'became. Absolute returns are biased upward by both. The bias also reaches two things this note used to ' +
+        'claim were safe: relative-strength rank is computed against surviving symbols only, so a historical rank ' +
+        'of 90 means "top decile of the names still listed today", and universe breadth feeds the regime score the ' +
+        'same way. Comparisons between setups and score bands are the least affected output, not an unaffected one.',
     },
   };
 }
@@ -288,12 +314,22 @@ function lookupRank(snaps, symbol, day) {
  * on each day, candidates are ranked by score and accepted while there is room.
  * Rejected candidates are counted so the report can show how much opportunity
  * the limits filtered out.
+ *
+ * The curve is marked to market daily. It used to move only on days a position
+ * closed, and to be sampled only on days something entered or exited, which
+ * made `maxDrawdownPct` a closed-trade figure: a portfolio holding ten losing
+ * positions through a decline showed no drawdown at all until they started
+ * hitting stops. Realised equity is still what compounds — position sizing has
+ * to be decided on settled cash — but the reported peak-to-trough now includes
+ * what the open book was worth on the day.
  */
 export function simulatePortfolio(trades, rules, fromDay, toDay) {
   const startEquity = 100_000;
-  let equity = startEquity;
-  let peak = equity;
+  let equity = startEquity;              // realised: what the next position is sized from
+  let peak = startEquity;                // tracked on marked equity, not realised
   let maxDD = 0;
+  let maxRealisedDD = 0;
+  let realisedPeak = startEquity;
 
   const byEntryDay = new Map();
   for (const t of trades) {
@@ -309,7 +345,29 @@ export function simulatePortfolio(trades, rules, fromDay, toDay) {
   let rejectedSlots = 0;
   let rejectedDup = 0;
 
-  const days = [...new Set([...byEntryDay.keys(), ...trades.map((t) => t.exitDay)])].sort((a, b) => a - b);
+  // Every day any position was live, not just the days something happened —
+  // otherwise the mark-to-market curve has holes exactly where a drawdown is.
+  const dayAxis = new Set();
+  for (const t of trades) {
+    dayAxis.add(t.entryDay);
+    dayAxis.add(t.exitDay);
+    if (t.pathDays) for (const d of t.pathDays) dayAxis.add(d);
+  }
+  const days = [...dayAxis].sort((a, b) => a - b);
+
+  /** Unrealised R of a position on `day`, from the path the simulation recorded. */
+  const markR = (pos, day) => {
+    const t = pos.trade;
+    if (!t.pathDays?.length) return 0;
+    // Paths are short (a few dozen bars) and walked in order, so a linear scan
+    // from the last position is cheaper than a binary search.
+    let r = 0;
+    for (let i = 0; i < t.pathDays.length; i++) {
+      if (t.pathDays[i] > day) break;
+      r = t.pathR[i];
+    }
+    return r;
+  };
 
   for (const day of days) {
     if (day < fromDay || day > toDay) continue;
@@ -353,10 +411,27 @@ export function simulatePortfolio(trades, rules, fromDay, toDay) {
       exitsByDay.set(t.exitDay, arr);
     }
 
-    if (equity > peak) peak = equity;
-    const dd = peak > 0 ? ((equity - peak) / peak) * 100 : 0;
+    // Value the open book at today's closes.
+    let unrealised = 0;
+    for (const pos of open.values()) unrealised += pos.riskDollars * markR(pos, day);
+    const marked = equity + unrealised;
+
+    if (marked > peak) peak = marked;
+    const dd = peak > 0 ? ((marked - peak) / peak) * 100 : 0;
     if (dd < maxDD) maxDD = dd;
-    curve.push({ day, date: epochDayToISO(day), equity: Math.round(equity), openPositions: open.size, drawdownPct: +dd.toFixed(2) });
+
+    if (equity > realisedPeak) realisedPeak = equity;
+    const rdd = realisedPeak > 0 ? ((equity - realisedPeak) / realisedPeak) * 100 : 0;
+    if (rdd < maxRealisedDD) maxRealisedDD = rdd;
+
+    curve.push({
+      day,
+      date: epochDayToISO(day),
+      equity: Math.round(marked),
+      realisedEquity: Math.round(equity),
+      openPositions: open.size,
+      drawdownPct: +dd.toFixed(2),
+    });
   }
 
   // Anything still open at the end settles at its simulated exit.
@@ -369,6 +444,9 @@ export function simulatePortfolio(trades, rules, fromDay, toDay) {
     startEquity,
     endEquity: Math.round(equity),
     maxDrawdownPct: +maxDD.toFixed(2),
+    // Kept so the two can be compared: the gap between them is how much of the
+    // risk was being carried by positions the old curve could not see.
+    maxRealisedDrawdownPct: +maxRealisedDD.toFixed(2),
     curve,
     taken,
     rejectedSlots,
