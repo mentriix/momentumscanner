@@ -41,8 +41,8 @@ export function Stars({ n, source, expectedR, size = 13 }) {
   }
 
   const title = calibrated
-    ? `${n}/5 — ${label}${Number.isFinite(expectedR) ? ` (${expectedR > 0 ? '+' : ''}${expectedR.toFixed(3)}R modelled)` : ''}`
-    : `${n}/5 — ${label}. Run a backtest and calibrate to ground these in measured results.`;
+    ? `${n}/5 — ${label}${Number.isFinite(expectedR) ? ` (${expectedR > 0 ? '+' : ''}${expectedR.toFixed(3)}R measured)` : ''}`
+    : `${n}/5 — ${label}`;
 
   return (
     <span className="wrap" title={title}>

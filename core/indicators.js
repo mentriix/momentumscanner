@@ -546,12 +546,40 @@ function relPerf(c, bench, lookback) {
   return out;
 }
 
+/** Minervini's minimum relative-strength rank. */
+export const TREND_TEMPLATE_MIN_RS = 70;
+
+/** How many conditions the full template holds. */
+export const TREND_TEMPLATE_SIZE = 9;
+
 /**
  * Minervini's trend template, evaluated at bar i.
- * Returns the count of satisfied conditions plus the individual flags, so a
- * caller can require all eight or just score the partial match.
+ *
+ * All nine conditions, in the order he states them:
+ *
+ *   1  price above the 150-day moving average
+ *   2  price above the 200-day
+ *   3  the 150-day above the 200-day
+ *   4  the 200-day trending up — measured over 20 bars, his "at least one month"
+ *   5  the 50-day above both the 150-day and the 200-day
+ *   6  price above the 50-day
+ *   7  price at least 30% above its 52-week low
+ *   8  price within 25% of its 52-week high
+ *   9  relative-strength rank of 70 or better
+ *
+ * The ninth was missing. Eight conditions were implemented and the ninth —
+ * which is the one that separates a stock merely in an uptrend from a market
+ * leader — was left to the scoring layer, so "passes the trend template" could
+ * be true of a name lagging the index. Relative strength is not an optional
+ * extra in this screen; it is the point of it.
+ *
+ * `rsRank` is the universe-wide 1-99 rank. Pass it. When it is absent the
+ * ninth condition cannot be evaluated and is counted as unmet, because a
+ * template that quietly grades itself out of eight is how this went wrong.
+ *
+ * @param {number} [rsRank] universe-wide relative-strength rank, 1-99
  */
-export function trendTemplate(s, ind, i) {
+export function trendTemplate(s, ind, i, rsRank = null) {
   const c = s.c[i];
   const f = {
     aboveMA150: c > ind.ma150[i],
@@ -562,8 +590,9 @@ export function trendTemplate(s, ind, i) {
     aboveMA50: c > ind.ma50[i],
     above52wLowBy30: ind.aboveLow[i] >= 30,
     within25OfHigh: ind.distHigh[i] >= -25,
+    rsRank70: Number.isFinite(rsRank) && rsRank >= TREND_TEMPLATE_MIN_RS,
   };
   let count = 0;
   for (const k in f) if (f[k] === true) count++;
-  return { flags: f, count, pass: count === 8 };
+  return { flags: f, count, size: TREND_TEMPLATE_SIZE, pass: count === TREND_TEMPLATE_SIZE };
 }

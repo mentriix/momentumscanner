@@ -168,27 +168,14 @@ export function calibrateStars(trades, opts = {}) {
     };
   }
 
-  // A ranking scale, always, whether or not the bands carry an expectancy claim.
-  //
-  // These are two different jobs and conflating them broke the scanner. Whether
-  // a star band predicts a return is a statistical question, and on this data
-  // the answer is no. Whether a setup is among the best the scanner can see is a
-  // different question with a perfectly good answer, and it is the one a
-  // watchlist actually asks.
-  //
-  // The fixed fallback cuts were calibrated against nothing: measured against
-  // the real score distribution they put 5 stars at score 76, which 0.1% of
-  // signals reach, and 4 stars at 65, which 5.6% reach. The scale had no top
-  // half. Quintiles of the observed distribution give five bands that are
-  // actually populated, and being drawn from 18,000 historical signals rather
-  // than from today's crop they do not drift with the weather.
-  const rankCuts = scoreQuintiles(usable);
+  // Where the score actually falls, for reference when the defaults in
+  // scoring.js are next reviewed. Not used to rate anything: the star scale is
+  // fixed so that five stars means the same thing every day.
+  const scoreDistribution = scoreQuintiles(usable);
 
   const payload = {
     version: 3,
-    // Ranking only: "this setup scores in the top N% of what this scanner has
-    // seen". Never an expectancy claim — that is `stars` and `model`.
-    rankCuts,
+    scoreDistribution,
     createdAt: new Date().toISOString(),
     trades: usable.length,
     embargoDays: embargo.horizon,

@@ -142,7 +142,7 @@ function doScan() {
 
   console.log(`\nScan as of ${res.asOf}  ·  ${res.universeSize} symbols  ·  ${res.elapsedMs}ms`);
   if (res.regime) console.log(`Regime: ${res.regime.label} (${res.regime.score}/100) — ${res.regime.summary}`);
-  console.log(`Stars: ${res.calibrated ? 'calibrated from backtest' : 'DEFAULT cuts (run a backtest + calibrate)'}`);
+  console.log(`Stars: ${res.calibrated ? 'measured expectancy from the last backtest' : 'quality ranking'}`);
   console.log(`${res.counts.examined} examined, ${res.counts.withSetup} with a setup, ${res.counts.filtered} passed filters\n`);
 
   console.log(

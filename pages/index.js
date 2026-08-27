@@ -234,14 +234,6 @@ export default function ScannerPage() {
                 </span>
               </div>
 
-              {!result.calibrated && (
-                <div className="banner warn">
-                  Star ratings are uncalibrated — they currently reflect a formula, not measured results. Run a
-                  backtest and press <b>Calibrate</b> on the Backtest screen to ground them in what these setups
-                  actually returned.
-                </div>
-              )}
-
               {result.mixedDates && (
                 <div className="banner warn">
                   Rows come from more than one session:{' '}
@@ -642,7 +634,7 @@ function Toggle({ label, checked, onChange, hint }) {
         aria-checked={checked}
       >
         <span className="knob" />
-        <span className="txt">{checked ? 'All 8' : 'Off'}</span>
+        <span className="txt">{checked ? 'All 9' : 'Off'}</span>
       </button>
       <style jsx>{`
         .f {

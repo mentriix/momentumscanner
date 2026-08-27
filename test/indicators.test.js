@@ -112,8 +112,54 @@ test('computeIndicators produces a full bundle and trendTemplate passes on a cle
   assert.ok(ind.ma200Slope[n - 1] > 0);
   assert.ok(ind.distHigh[n - 1] > -5, 'price should sit near its high');
 
-  const tt = trendTemplate(s, ind, n - 1);
-  assert.equal(tt.pass, true, `trend template should pass, got ${tt.count}/8`);
+  // The template is nine conditions, and the ninth is relative strength. A
+  // clean uptrend with no RS rank supplied is a stock in an uptrend that may
+  // still be lagging the index, which is exactly what the screen exists to
+  // exclude — so it scores 8 of 9, not 8 of 8.
+  const withoutRs = trendTemplate(s, ind, n - 1);
+  assert.equal(withoutRs.count, 8, 'the eight price and moving-average conditions hold');
+  assert.equal(withoutRs.pass, false, 'but the template is not passed without relative strength');
+  assert.equal(withoutRs.flags.rsRank70, false);
+
+  const leader = trendTemplate(s, ind, n - 1, 88);
+  assert.equal(leader.count, 9);
+  assert.equal(leader.pass, true, `trend template should pass, got ${leader.count}/9`);
+
+  const laggard = trendTemplate(s, ind, n - 1, 42);
+  assert.equal(laggard.pass, false, 'RS 42 is not a market leader');
+  assert.equal(laggard.count, 8);
+});
+
+test('the trend template names all nine of Minervini conditions', () => {
+  const n = 400;
+  const rows = Array.from({ length: n }, (_, i) => {
+    const base = 20 * Math.exp(i * 0.005);
+    return { t: 20000 + i, o: base * 0.995, h: base * 1.02, l: base * 0.98, c: base, v: 1e6, ac: base };
+  });
+  const s = seriesFromRows('UP', rows);
+  const ind = computeIndicators(s, Float64Array.from(Array.from({ length: n }, () => 100)));
+  const tt = trendTemplate(s, ind, n - 1, 90);
+
+  assert.deepEqual(Object.keys(tt.flags), [
+    'aboveMA150', 'aboveMA200', 'ma150AboveMA200', 'ma200Rising',
+    'ma50AboveBoth', 'aboveMA50', 'above52wLowBy30', 'within25OfHigh', 'rsRank70',
+  ]);
+  assert.equal(tt.size, 9);
+});
+
+test('a stock below its 200-day fails the template however strong its RS', () => {
+  const n = 400;
+  // Rises for a year, then rolls over hard.
+  const rows = Array.from({ length: n }, (_, i) => {
+    const base = i < 300 ? 20 * Math.exp(i * 0.006) : 20 * Math.exp(300 * 0.006) * Math.exp((300 - i) * 0.01);
+    return { t: 20000 + i, o: base, h: base * 1.02, l: base * 0.98, c: base, v: 1e6, ac: base };
+  });
+  const s = seriesFromRows('DOWN', rows);
+  const ind = computeIndicators(s, Float64Array.from(Array.from({ length: n }, () => 100)));
+  const tt = trendTemplate(s, ind, n - 1, 99);
+  assert.equal(tt.pass, false);
+  assert.equal(tt.flags.aboveMA200, false, 'price is under the 200-day');
+  assert.equal(tt.flags.rsRank70, true, 'and RS alone cannot rescue it');
 });
 
 test('indicators never read a future bar', () => {
