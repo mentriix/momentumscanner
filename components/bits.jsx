@@ -57,7 +57,7 @@ export function Stars({ n, source, expectedR, size = 13 }) {
           />
         </svg>
       ))}
-      {!calibrated && <span className="dot" title="Uncalibrated">*</span>}
+
       <style jsx>{`
         .wrap {
           display: inline-flex;

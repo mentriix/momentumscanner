@@ -468,15 +468,35 @@ function applyRows(symbol, rows, stats, adjMode = ADJ.UNKNOWN, { rebuild = false
 // Housekeeping
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** Drop stored symbols that no longer pass the universe filter. */
-export function pruneStore(keepSymbols) {
+/**
+ * Drop stored symbols that no longer pass the universe filter.
+ *
+ * Refuses to run when the keep-list is implausibly small relative to what is
+ * stored. `prune` builds that list from universe.json, and every reader of that
+ * file falls back to [] when it cannot be parsed — so a truncated or missing
+ * universe would have handed this function an empty set and had it delete the
+ * entire store, one symbol at a time, reporting success.
+ *
+ * A real prune removes the tail of a universe that has drifted, which is tens
+ * or hundreds of names. Anything that would remove most of the store is a bug
+ * upstream, not a housekeeping job.
+ */
+export function pruneStore(keepSymbols, { maxFraction = 0.5 } = {}) {
   const keep = new Set(keepSymbols);
+  const stored = listStoredSymbols();
+  const doomed = stored.filter((sym) => !keep.has(sym));
+
+  if (stored.length && doomed.length > stored.length * maxFraction) {
+    throw new Error(
+      `Refusing to prune ${doomed.length} of ${stored.length} stored symbols — the keep-list holds only ` +
+      `${keep.size}. That is a failed universe read, not a housekeeping job.`,
+    );
+  }
+
   let removed = 0;
-  for (const sym of listStoredSymbols()) {
-    if (!keep.has(sym)) {
-      deleteSeries(sym);
-      removed++;
-    }
+  for (const sym of doomed) {
+    deleteSeries(sym);
+    removed++;
   }
   return removed;
 }

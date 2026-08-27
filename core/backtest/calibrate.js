@@ -168,8 +168,27 @@ export function calibrateStars(trades, opts = {}) {
     };
   }
 
+  // A ranking scale, always, whether or not the bands carry an expectancy claim.
+  //
+  // These are two different jobs and conflating them broke the scanner. Whether
+  // a star band predicts a return is a statistical question, and on this data
+  // the answer is no. Whether a setup is among the best the scanner can see is a
+  // different question with a perfectly good answer, and it is the one a
+  // watchlist actually asks.
+  //
+  // The fixed fallback cuts were calibrated against nothing: measured against
+  // the real score distribution they put 5 stars at score 76, which 0.1% of
+  // signals reach, and 4 stars at 65, which 5.6% reach. The scale had no top
+  // half. Quintiles of the observed distribution give five bands that are
+  // actually populated, and being drawn from 18,000 historical signals rather
+  // than from today's crop they do not drift with the weather.
+  const rankCuts = scoreQuintiles(usable);
+
   const payload = {
     version: 3,
+    // Ranking only: "this setup scores in the top N% of what this scanner has
+    // seen". Never an expectancy claim — that is `stars` and `model`.
+    rankCuts,
     createdAt: new Date().toISOString(),
     trades: usable.length,
     embargoDays: embargo.horizon,
@@ -429,6 +448,20 @@ function groupByScore(trades, cuts) {
 }
 
 const mean = (a) => (a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0);
+
+/**
+ * Score quintiles across the whole usable log, for the ranking scale.
+ *
+ * Deliberately not the hill-climbed band boundaries: those chase outcome
+ * separation, and when the outcomes do not separate they collapse to one band.
+ * A ranking needs five populated bands regardless, because its claim is about
+ * relative quality and not about return.
+ */
+function scoreQuintiles(trades) {
+  const scores = trades.map((t) => t.score).filter(Number.isFinite).sort((a, b) => a - b);
+  if (scores.length < 100) return null;
+  return [0.2, 0.4, 0.6, 0.8].map((q) => round(scores[Math.floor(scores.length * q)], 1));
+}
 
 /** Monotone in expectancy across the bands that actually hold trades. */
 function monotonicOf(stars) {

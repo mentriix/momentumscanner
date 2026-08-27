@@ -120,6 +120,7 @@ export const STAR_SOURCE_LABEL = {
   model: 'banded by measured expected return',
   'calibrated:type': 'score bands measured for this setup',
   calibrated: 'score bands measured across all setups',
+  ranked: 'quality ranking — where this sits among every setup scanned, not a predicted return',
   default: 'uncalibrated — a formula, not a measurement',
   unmeasured: 'no historical trades for this setup or state',
 };

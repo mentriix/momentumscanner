@@ -29,10 +29,34 @@ import { fitModel } from '../core/backtest/model.js';
 import { healthAll, PROVIDER_INFO } from '../core/providers/index.js';
 import { fetchUniverse, cachedUniverse } from '../core/universe.js';
 import { clearDatasetCache } from '../core/dataset.js';
+import { createStoreLock } from '../core/storeLock.js';
 import { DETECTORS } from '../core/patterns/detectors.js';
 import { STATE } from '../core/patterns/common.js';
 
 if (workerData?.dataRoot) setDataRoot(workerData.dataRoot);
+
+/**
+ * Guards the bar store so a read never sees a half-finished write.
+ *
+ * Which methods are readers and which are writers is declared in ACCESS below,
+ * rather than by wrapping each one, so the classification is visible in one
+ * place and a new method that forgets to declare itself is caught by the test
+ * that walks METHODS.
+ */
+const storeLock = createStoreLock();
+
+/** How each job touches the bar store. Anything absent does not touch it. */
+export const ACCESS = {
+  sync: 'write',
+  prune: 'write',
+  scan: 'read',
+  detail: 'read',
+  backtest: 'read',
+  edge: 'read',
+  calibrate: 'read',
+  validateStore: 'read',
+  backtestSummary: 'read',
+};
 
 /** Jobs the renderer can invoke. Each receives (args, emit). */
 const METHODS = {
@@ -186,7 +210,11 @@ const METHODS = {
   },
 
   prune: () => {
-    const uni = new Set(cachedUniverse().map((u) => u.symbol));
+    const universe = cachedUniverse();
+    if (!universe.length) {
+      throw new Error('The cached symbol list is empty or unreadable — refresh the universe before pruning.');
+    }
+    const uni = new Set(universe.map((u) => u.symbol));
     const s = getSettings();
     uni.add(s.benchmark);
     uni.add(s.secondaryBenchmark);
@@ -259,7 +287,14 @@ function summarizeCalibration(cal) {
 /** Abort controllers for jobs currently running, keyed by request id. */
 const inFlight = new Map();
 
-parentPort.on('message', async (msg) => {
+// Exported so a test can check that every method touching the store has
+// declared its access. Without this the ACCESS map is only as good as whoever
+// last remembered to update it.
+export { METHODS };
+
+// Importable outside a worker host: the message handler only attaches when
+// there is a port to attach it to, which is what lets the test above run.
+if (parentPort) parentPort.on('message', async (msg) => {
   const { id, method, args } = msg ?? {};
   const fn = METHODS[method];
   if (!fn) {
@@ -279,7 +314,12 @@ parentPort.on('message', async (msg) => {
   const controller = new AbortController();
   inFlight.set(id, controller);
   try {
-    const result = await fn(args, emit, controller.signal);
+    const access = ACCESS[method];
+    const run = () => fn(args, emit, controller.signal);
+    const result =
+      access === 'write' ? await storeLock.write(run)
+        : access === 'read' ? await storeLock.read(run)
+          : await run();
     parentPort.postMessage({ id, type: 'result', payload: result ?? null });
   } catch (err) {
     // Polygon puts its key in the query string, so a URL reaching an error
@@ -291,4 +331,4 @@ parentPort.on('message', async (msg) => {
   }
 });
 
-parentPort.postMessage({ id: null, type: 'ready' });
+if (parentPort) parentPort.postMessage({ id: null, type: 'ready' });

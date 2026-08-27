@@ -33,12 +33,24 @@ import { cachedUniverse } from './universe.js';
  * @param {number}  [opts.maxRiskPct]
  * @param {string}  [opts.exchange]    'all' | 'nasdaq' | 'nyse' | 'amex'
  */
+/** Breaking out first, then imminent, then building. */
+const STATE_ORDER = { TRIGGERED: 0, IMMINENT: 1, FORMING: 2, EXTENDED: 3 };
+const stateRank = (s) => STATE_ORDER[s] ?? 9;
+
 export function runScan(opts = {}) {
   const t0 = Date.now();
   const settings = getSettings();
   const cfg = { ...settings.scan, ...opts };
 
-  const data = loadDataset({ onProgress: opts.onProgress });
+  let data;
+  try {
+    data = loadDataset({ onProgress: opts.onProgress });
+  } catch (err) {
+    // A store that could not be read is not a store with nothing in it, and
+    // the advice for the two is opposite: one wants a sync, the other wants the
+    // sync that is already running to finish.
+    return emptyResult(`Could not read the local store: ${err.message}`, t0, { error: true });
+  }
   if (!data.series.size) {
     return emptyResult('No local data — run a sync first.', t0);
   }
@@ -179,9 +191,39 @@ export function runScan(opts = {}) {
     }
   }
 
+  // One row per symbol.
+  //
+  // A stock in a base frequently satisfies three or four detectors at once —
+  // ORIC showed up as an MA Pullback, an Inside Coil and a High Tight Flag in
+  // the same scan — and three rows for one ticker is not three opportunities.
+  // It is one opportunity crowding two others off the screen. Keep the best
+  // reading and say how many others agreed with it, which is useful in itself:
+  // several detectors firing on one chart is corroboration.
+  const bySymbol = new Map();
+  for (const r of rows) {
+    const prev = bySymbol.get(r.symbol);
+    if (!prev) {
+      bySymbol.set(r.symbol, { ...r, alsoSetups: [] });
+      continue;
+    }
+    const better =
+      stateRank(r.state) < stateRank(prev.state) ||
+      (stateRank(r.state) === stateRank(prev.state) && r.score > prev.score);
+    if (better) {
+      const merged = { ...r, alsoSetups: [...prev.alsoSetups, prev.setup] };
+      bySymbol.set(r.symbol, merged);
+    } else {
+      prev.alsoSetups.push(r.setup);
+    }
+  }
+  const deduped = [...bySymbol.values()];
+  counts.duplicateSetups = rows.length - deduped.length;
+  rows.length = 0;
+  rows.push(...deduped);
+
   // Rank: breaking out now first, then imminent, then forming; stars and score
   // break ties within each state.
-  const stateOrder = { TRIGGERED: 0, IMMINENT: 1, FORMING: 2, EXTENDED: 3 };
+  const stateOrder = STATE_ORDER;
   // An unmeasured row has no rating, so it sorts below every rated one rather
   // than falling through a NaN comparison to wherever the score puts it.
   const starKey = (r) => (r.stars == null ? -1 : r.stars);
@@ -332,7 +374,7 @@ export function symbolDetail(symbol, { bars = 260, asOfDay } = {}) {
   };
 }
 
-function emptyResult(message, t0) {
+function emptyResult(message, t0, { error = false } = {}) {
   return {
     rows: [],
     asOf: null,
@@ -345,6 +387,9 @@ function emptyResult(message, t0) {
     universeSize: 0,
     benchmark: null,
     message,
+    // true when the scan failed rather than found nothing — the UI shows this
+    // as an error instead of as an empty result with a suggestion.
+    error,
     elapsedMs: Date.now() - t0,
   };
 }

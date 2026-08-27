@@ -185,10 +185,13 @@ export function loadCalibration({ force = false } = {}) {
   if (!force && _cal && Date.now() - _calLoadedAt < 30_000) return _cal;
   try {
     const raw = JSON.parse(fs.readFileSync(paths.calibration, 'utf8'));
-    // Any number of cuts is valid now: boundaries the evidence cannot support
-    // are merged away, so a file may legitimately describe a two-band scale.
-    // Requiring exactly four would have made those files unloadable.
-    if (Array.isArray(raw.starCuts) && raw.starCuts.length >= 1) {
+    // Any number of cuts is valid, including none. Boundaries the evidence
+    // cannot support are merged away, so a calibration may legitimately
+    // describe a single band — and when it does, the ranking scale in
+    // `rankCuts` is the thing the scanner needs from the file. Requiring a
+    // non-empty starCuts made exactly those files unloadable, which silently
+    // dropped the app back to the mis-scaled constant cuts.
+    if (Array.isArray(raw.starCuts)) {
       _cal = raw;
       _calLoadedAt = Date.now();
       return _cal;
@@ -252,6 +255,7 @@ export function starsFor(score, setupType = null, row = null, calibration = unde
 
   let cuts = DEFAULT_STAR_CUTS;
   let source = 'default';
+
   // `usable` is false when the bands came out of order on the holdout or barely
   // separated at all. Version 2 files predate the flag; they were cut and
   // reported on the same trades, so they are not treated as calibrated either.
@@ -263,6 +267,13 @@ export function starsFor(score, setupType = null, row = null, calibration = unde
       cuts = byType.starCuts;
       source = 'calibrated:type';
     }
+  } else if (cal?.rankCuts) {
+    // No expectancy claim survives on this data, but the scanner still has to
+    // rank. These are quintiles of the observed score distribution: five
+    // populated bands that say where a setup sits among everything the scanner
+    // has seen, and nothing about what it will return.
+    cuts = cal.rankCuts;
+    source = 'ranked';
   }
 
   let stars = 1;
@@ -282,6 +293,7 @@ export const STAR_SOURCE = {
   model: { calibrated: true, label: 'measured expected return' },
   'calibrated:type': { calibrated: true, label: 'score bands measured for this setup' },
   calibrated: { calibrated: true, label: 'score bands measured across all setups' },
+  ranked: { calibrated: false, label: 'quality ranking — where this sits among all setups scanned, not a predicted return' },
   default: { calibrated: false, label: 'uncalibrated — a formula, not a measurement' },
   unmeasured: { calibrated: false, label: 'no historical trades for this setup or state' },
 };

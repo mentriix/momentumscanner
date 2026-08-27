@@ -184,6 +184,14 @@ export default function ScannerPage() {
     >
       {error && <div className="banner err">{error}</div>}
 
+      {result?.error && result?.message && (
+        <div className="banner err">
+          {result.message}
+          {' '}This is a failure to read the store, not an empty store — if a sync is running, wait for it to finish
+          and scan again.
+        </div>
+      )}
+
       {noData && (
         <Empty title="No market data yet">
           The scanner reads from a local store of daily bars, so the first step is a one-time download. Open{' '}

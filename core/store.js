@@ -406,15 +406,28 @@ export function deleteSeries(symbol) {
   }
 }
 
-/** Every symbol present in the bar directory. */
+/**
+ * Every symbol present in the bar directory.
+ *
+ * Throws when the directory exists but could not be read, and returns [] only
+ * when there genuinely is nothing there.
+ *
+ * The distinction is not academic. This used to swallow every error and return
+ * [], and on Windows `readdirSync` really does fail with EBUSY or EPERM while
+ * a sync is renaming hundreds of files into the same directory. The scanner
+ * read the empty list as "no local data" and told the user to run a sync —
+ * which is exactly what had caused it. A transient I/O error presented itself
+ * as an empty database, and the suggested remedy made it worse.
+ */
 export function listStoredSymbols() {
   try {
     return fs
       .readdirSync(paths.bars)
       .filter((f) => f.endsWith('.msb'))
       .map((f) => f.slice(0, -4));
-  } catch {
-    return [];
+  } catch (err) {
+    if (err.code === 'ENOENT') return []; // no store yet: a real, expected empty
+    throw new Error(`Could not read the bar store at ${paths.bars}: ${err.message}`);
   }
 }
 
