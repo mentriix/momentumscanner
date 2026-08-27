@@ -185,7 +185,10 @@ export function loadCalibration({ force = false } = {}) {
   if (!force && _cal && Date.now() - _calLoadedAt < 30_000) return _cal;
   try {
     const raw = JSON.parse(fs.readFileSync(paths.calibration, 'utf8'));
-    if (Array.isArray(raw.starCuts) && raw.starCuts.length === 4) {
+    // Any number of cuts is valid now: boundaries the evidence cannot support
+    // are merged away, so a file may legitimately describe a two-band scale.
+    // Requiring exactly four would have made those files unloadable.
+    if (Array.isArray(raw.starCuts) && raw.starCuts.length >= 1) {
       _cal = raw;
       _calLoadedAt = Date.now();
       return _cal;

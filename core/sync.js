@@ -266,6 +266,9 @@ export async function syncHistory(opts = {}) {
     // A non-zero count is normal (splits happen); a large one means a provider
     // changed under the store and every one of those names was rebuilt.
     rebuilt: 0, rejected: 0, discontinuities: [],
+    // Symbols the provider served in an internally inconsistent state. These
+    // are not stored at all — see applyRows for why refusing beats flagging.
+    inconsistent: [],
   };
   const failures = [];
 
@@ -286,9 +289,9 @@ export async function syncHistory(opts = {}) {
         const rows = batch.map.get(p.symbol);
         if (!rows?.length) continue;
         const outcome = applyRows(p.symbol, rows, stats, batch.adjustment);
-        // A batch bar that failed continuity falls through to the per-symbol
-        // pass below, which refetches the whole history for that name.
-        if (outcome === 'refetch') {
+        // An inconsistent batch is retried per symbol, which may reach a
+        // different provider; if that fails too the symbol is dropped there.
+        if (outcome === 'refetch' || outcome === 'inconsistent') {
           p.mode = 'full';
           p.fromDay = historyStart;
         } else {
@@ -328,6 +331,11 @@ export async function syncHistory(opts = {}) {
             outcome = applyRows(p.symbol, rebuilt.rows, stats, rebuilt.adjustment, { rebuild: true });
           }
         }
+
+        // The provider's own data is broken. Whatever is on disk for this
+        // symbol was written under the same conditions, so leaving it in place
+        // would keep serving the corruption the fetch just refused.
+        if (outcome === 'inconsistent') deleteSeries(p.symbol);
         if (meta.failures) delete meta.failures[p.symbol];
       } catch (err) {
         stats.failed++;
@@ -360,6 +368,9 @@ export async function syncHistory(opts = {}) {
   return {
     ...stats,
     failures,
+    // A symbol refused for inconsistent data has NO local history afterwards.
+    // That is deliberate, and the user has to be told which names it cost them.
+    inconsistentCount: stats.inconsistent.length,
     elapsedSec: +elapsed.toFixed(1),
     storedSymbols: size.files,
     storeBytes: size.bytes,
@@ -396,6 +407,35 @@ function applyRows(symbol, rows, stats, adjMode = ADJ.UNKNOWN, { rebuild = false
   if (adjMode === ADJ.UNKNOWN) {
     stats.rejected = (stats.rejected ?? 0) + 1;
     return 'empty';
+  }
+
+  // A batch has to be consistent with ITSELF, not only with what is stored.
+  //
+  // checkContinuity compares an incoming batch against the bars it overlaps, so
+  // it catches everything that happens *between* two fetches — a split, a
+  // dividend, a change of provider. It cannot see a series that arrives already
+  // broken, because there is nothing to compare a single response against.
+  //
+  // That case is real and was found in live data: Yahoo serves MNST, which
+  // split 2:1, with some bars adjusted and some not inside one response. The
+  // closes flip between ~47 and ~95 on ordinary volume. Every downstream
+  // consumer reads that as a series of 95% moves.
+  //
+  // Refusing is the right answer rather than storing it and flagging it. A
+  // symbol with no local data is skipped by the scanner and shows up in the
+  // sync report; a symbol with fabricated 95% moves produces High Tight Flags
+  // and Episodic Pivots that look exactly like the real thing.
+  const selfBreaks = findAdjustmentBreaks(incoming);
+  if (selfBreaks.length) {
+    stats.inconsistent = stats.inconsistent ?? [];
+    if (stats.inconsistent.length < 50) {
+      stats.inconsistent.push(
+        `${symbol}: ${selfBreaks.length} unexplained jump${selfBreaks.length === 1 ? '' : 's'}` +
+        ` (first ${selfBreaks[0].ratio}x on day ${selfBreaks[0].day})`,
+      );
+    }
+    stats.rejected = (stats.rejected ?? 0) + 1;
+    return 'inconsistent';
   }
 
   const existing = rebuild ? null : readSeries(symbol);

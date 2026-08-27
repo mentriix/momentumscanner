@@ -301,3 +301,34 @@ test('findAdjustmentBreaks spots a stale split and ignores a real move', () => {
   ], ADJ.SPLIT_DIV, 100);
   assert.equal(findAdjustmentBreaks(real).length, 0, 'a real move trades and must not be flagged');
 });
+
+// ── a batch that arrives already broken (found in live Yahoo data) ─────────
+
+test('findAdjustmentBreaks catches a series inconsistent with itself', () => {
+  // The MNST shape: a 2:1 split where the provider adjusted some bars and not
+  // others inside ONE response. checkContinuity cannot see this — there is no
+  // overlap to compare a single fetch against — so the intra-series check is
+  // the only thing standing between it and the detectors.
+  const rows = [];
+  for (let i = 0; i < 40; i++) rows.push({ t: 20000 + i, o: 47, h: 48, l: 46, c: 47, v: 1e7, ac: 47 });
+  // Four bars come back on the unadjusted basis, scattered.
+  for (const i of [22, 30, 33, 37]) {
+    rows[i] = { t: 20000 + i, o: 94, h: 96, l: 93, c: 94, v: 1e7, ac: 94 };
+  }
+  const s = seriesFromRows('MNST', rows, ADJ.SPLIT_DIV, 100);
+  const breaks = findAdjustmentBreaks(s);
+  assert.ok(breaks.length >= 4, `expected the flips to be caught, found ${breaks.length}`);
+});
+
+test('a clean series is not flagged as inconsistent', () => {
+  const clean = seriesFromRows('T', bars(20000, 60, 47), ADJ.SPLIT_DIV, 100);
+  assert.equal(findAdjustmentBreaks(clean).length, 0);
+
+  // Nor is a genuinely volatile one. A real move trades AND it persists: the
+  // price stays at the new level. Spiking for one bar and returning is the
+  // oscillation signature itself, not a counter-example to it.
+  const rows = [...bars(20000, 25, 10), ...bars(20025, 15, 30)];
+  rows[25] = { t: 20025, o: 10, h: 31, l: 10, c: 30, v: 5e7, ac: 30 };
+  const real = seriesFromRows('T', rows, ADJ.SPLIT_DIV, 100);
+  assert.equal(findAdjustmentBreaks(real).length, 0, 'a 3x move on 50x volume that holds is a real event');
+});

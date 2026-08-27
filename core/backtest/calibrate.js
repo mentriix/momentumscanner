@@ -5,13 +5,28 @@
  * award 1-5 stars. Without this step "5 stars" is decoration; with it, a star
  * band is a claim with a measured win rate and expectancy behind it.
  *
- * Method: sort trades by their composite score, then search for four cuts that
- * both spread the bands apart and keep them rising — a band that measured worse
- * than the one below it is charged for, so the search cannot buy width at the
- * ends by scrambling the middle. Whether it managed it is reported honestly in
- * `monotonic`; the bands are never quietly merged to make the number look
- * better. The result is written to calibration.json, which scoring.js loads on
- * the next scan.
+ * Method, in three steps that must not be confused with one another.
+ *
+ *   search   Sort by composite score and hill-climb four cuts that spread the
+ *            bands apart and keep them rising. A band measuring worse than the
+ *            one below it is charged for, so the search cannot buy width at the
+ *            ends by scrambling the middle.
+ *   merge    Drop every boundary whose two sides are not separated by more than
+ *            two clustered standard errors. Five bands were previously cut
+ *            regardless of what the sample could resolve; on real data that
+ *            produced four boundaries all sitting inside 1.2 SE of their
+ *            neighbours. The surviving count is reported, not assumed.
+ *   report   Measure what those bands did — on trades neither the search nor the
+ *            merge ever saw.
+ *
+ * The first two steps see the FIT and SELECT segments; the third sees only
+ * REPORT. That separation is the point: the shipped calibration used to
+ * hill-climb the cuts and then quote the resulting bands' t-statistics from the
+ * same trades, which reports the objective function rather than a measurement.
+ *
+ * `usable` says whether the result may be used as a rating at all. When it is
+ * false the scanner falls back to uncalibrated stars and says so, which is the
+ * correct outcome for a scale that separates nothing — not a failure to hide.
  */
 
 import fs from 'node:fs';
@@ -97,14 +112,29 @@ export function calibrateStars(trades, opts = {}) {
     };
   }
 
+  // Collapse boundaries the evidence cannot support — the same rule the model
+  // applies to itself, and for the same reason. Five bands were cut regardless
+  // of what the sample could resolve, and on a rebuilt store that produced a
+  // scale reading 0.021 / 0.147 / 0.153 / 0.156 / 0.136R whose every adjacent
+  // pair sat inside 1.2 standard errors of its neighbour. Four of those
+  // boundaries were decoration.
+  //
+  // Merged on the SEARCH segments only. Using the reporting segment to choose
+  // how many bands there are would make the numbers reported about them
+  // in-sample again, which is the whole defect this function was rewritten to
+  // remove.
+  const merged = mergeBandsByNoise(searchSet, search.cuts);
+
   // Out-of-sample band behaviour: the only figures shown to the user.
-  const stars = starStatsFrom(reportSet, search.cuts);
+  const stars = starStatsFrom(reportSet, merged.cuts);
   const global = {
-    cuts: search.cuts,
+    cuts: merged.cuts,
     stars,
     monotonic: monotonicOf(stars),
-    separation: separationOf(reportSet, search.cuts),
+    separation: separationOf(reportSet, merged.cuts),
     inSampleSeparation: search.separation,
+    bands: merged.cuts.length + 1,
+    bandMerges: merged.merged,
   };
 
   // Per-setup cuts, but only where the sample supports them — searched on the
@@ -163,6 +193,11 @@ export function calibrateStars(trades, opts = {}) {
     monotonic: global.monotonic,
     separation: global.separation,
     inSampleSeparation: global.inSampleSeparation,
+    // How many bands survived the noise test, and how many boundaries were
+    // dropped getting there. A scale of two is not a failure; it is the
+    // resolution the sample supports.
+    bands: global.bands,
+    bandMerges: global.bandMerges,
     // Whether these bands may be used as a rating at all.
     //
     // The same rule the evidence model now applies to itself: a scale whose
@@ -170,7 +205,7 @@ export function calibrateStars(trades, opts = {}) {
     // closer together than MIN_USEFUL_SPREAD, is not measuring anything. It was
     // previously shipped anyway with a caveat in a note that nothing read, and
     // the stars went on screen looking exactly like calibrated ones.
-    usable: global.monotonic && global.separation >= MIN_USEFUL_SPREAD,
+    usable: global.monotonic && global.separation >= MIN_USEFUL_SPREAD && global.bands >= 2,
     byType,
     note: bandNote(global),
   };
@@ -340,6 +375,60 @@ function bandNote(bands) {
   }
   return `Bands are monotonic in expectancy, ${spread}R from the bottom band to the top: a higher star rating did measure better on this sample.`;
 }
+
+/**
+ * Drop every boundary whose two sides are not distinguishable.
+ *
+ * A boundary earns its place only if the bands either side of it differ by more
+ * than two clustered standard errors of that difference. Clustered, because
+ * trades pile onto trading days and the independent formula would call a
+ * boundary real on the strength of the same day counted many times.
+ *
+ * @returns {{cuts:number[], merged:number}}
+ */
+function mergeBandsByNoise(trades, cuts, { minSE = 2 } = {}) {
+  let current = [...cuts];
+  let merged = 0;
+
+  for (let guard = 0; guard < cuts.length; guard++) {
+    const groups = groupByScore(trades, current);
+    if (groups.filter((g) => g.length).length < 2) break;
+
+    let worstIdx = -1;
+    let worstGap = Infinity;
+    for (let b = 0; b < current.length; b++) {
+      const lo = groups[b];
+      const hi = groups[b + 1];
+      if (!lo?.length || !hi?.length) continue;
+      const seLo = clusteredStderr(lo.map((t) => t.r), lo.map((t, i) => t.entryDay ?? `l${i}`));
+      const seHi = clusteredStderr(hi.map((t) => t.r), hi.map((t, i) => t.entryDay ?? `h${i}`));
+      const se = Math.sqrt(seLo * seLo + seHi * seHi);
+      const gap = mean(hi.map((t) => t.r)) - mean(lo.map((t) => t.r));
+      const inSE = se > 0 ? gap / se : 0;
+      if (inSE < worstGap) {
+        worstGap = inSE;
+        worstIdx = b;
+      }
+    }
+    if (worstIdx < 0 || worstGap >= minSE) break;
+    current.splice(worstIdx, 1);
+    merged++;
+  }
+
+  return { cuts: current, merged };
+}
+
+function groupByScore(trades, cuts) {
+  const out = Array.from({ length: cuts.length + 1 }, () => []);
+  for (const t of trades) {
+    let b = 0;
+    while (b < cuts.length && t.score >= cuts[b]) b++;
+    out[b].push(t);
+  }
+  return out;
+}
+
+const mean = (a) => (a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0);
 
 /** Monotone in expectancy across the bands that actually hold trades. */
 function monotonicOf(stars) {
