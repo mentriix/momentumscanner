@@ -193,27 +193,35 @@ export function scoreSetup({ s, ind, i, setup, rsRank = 50, regimeScore = 50, we
 /**
  * The star scale. Works out of the box; nothing has to be calibrated first.
  *
- * These are not round numbers somebody liked. They are where the composite
- * score actually falls: measured across 18,000 historical signals and 1,000
- * live ones, they put roughly a fifth of setups in each band —
- * 17 / 21 / 23 / 20 / 18 on a real scan.
+ * Measured on the population the table actually shows — after the shipped
+ * filters and after one-row-per-symbol — pooled over 40 sessions of the stored
+ * history: 7,481 rows, quintiles at 56.1 / 59.4 / 62.7 / 66.6, which put a
+ * fifth of rows in each band.
  *
- * The previous values, [42, 54, 65, 76], were never checked against the
- * distribution they were cutting. Five stars needed a score of 76, which 0.1%
- * of signals reach, and four needed 65, which 5.6% reach: the scale had no top
- * half and the scanner looked like it had stopped finding good setups.
+ * Getting that population right is the whole difficulty, and two earlier sets
+ * of cuts got it wrong in opposite directions.
  *
- * What a star means here is a ranking — where a setup sits among everything
- * the scanner looks at — and that is a fixed scale on purpose. Five stars means
- * the same thing every day, so a strong market genuinely produces more of them
- * and a weak one fewer. A scale re-cut from each day's crop would hide exactly
- * that.
+ * [42, 54, 65, 76] was never checked against any distribution. Five stars
+ * needed 76, which 0.1% of signals reach; the scale had no top half and the
+ * scanner looked like it had stopped finding good setups.
+ *
+ * [42, 52, 57, 63] was measured, but on every setup the detectors emit rather
+ * than on the ones that survive to the screen. The default filters — ADR >= 2,
+ * $2M a day, price >= 3, risk <= 12% — remove the low-scoring end wholesale, so
+ * the visible population never scores below 52. One and two stars were
+ * unreachable by construction and 58% of a typical scan came out at five.
+ *
+ * A star is a ranking: where a setup sits among everything that reaches the
+ * table. The scale is fixed on purpose, so five stars means the same thing
+ * every day and a strong market genuinely produces more of them than a weak
+ * one. Loosening the filters lets weaker rows in, and they correctly rate one
+ * and two stars — the scale does not move under them.
  *
  * If a backtest ever produces bands that separate outcomes out of sample, those
- * take over and the stars gain a measured expectancy on top of the ranking. That
- * is a bonus, not a prerequisite.
+ * take over and the stars gain a measured expectancy on top of the ranking.
+ * That is a bonus, not a prerequisite.
  */
-export const DEFAULT_STAR_CUTS = [42, 52, 57, 63];
+export const DEFAULT_STAR_CUTS = [56, 59.5, 63, 66.5];
 
 let _cal = null;
 let _calLoadedAt = 0;
@@ -264,7 +272,16 @@ export function starsFor(score, setupType = null, row = null, calibration = unde
   // left behind by a previous calibration of the same data.
   const cal = calibration === undefined ? loadCalibration() : calibration;
 
-  if (cal?.model?.adopt && row) {
+  // A model in a version-2 file was fitted by the pre-fix calibrator, whose
+  // damping was chosen by an objective that turned out to be mathematically
+  // constant in it, and whose bands were cut and reported on the same trades.
+  // Those files still say `model.adopt: true`. `usable` below already refuses
+  // version 2 for exactly this reason; the model needs the same guard. Without
+  // it a stale file keeps rating live setups — and since it was fitted before
+  // TRIGGERED was simulated at all, every breakout row comes back unrated.
+  const modelUsable = Boolean(cal?.model?.adopt) && (cal?.version ?? 0) >= 3;
+
+  if (modelUsable && row) {
     // A row the model has no observation for is not a low rating — it is not a
     // rating at all. Pocket Pivot produced zero backtested trades, and the old
     // code turned that silence into "+0.118R modelled, 4 stars" because a

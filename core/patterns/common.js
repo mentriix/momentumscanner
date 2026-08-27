@@ -21,21 +21,41 @@ const IMMINENT_MAX_PCT = 4;
 const EXTENDED_ADR_MULT = 2.5;
 
 /**
+ * How many bars must separate a base's ceiling from the bar being classified.
+ * A high set by the bar under test is not a ceiling, it is today's tick.
+ */
+export const MIN_BARS_SINCE_HIGH = 2;
+
+/**
  * Classify where price sits relative to the trigger.
- * `triggeredToday` is true when this bar's high actually traded through it.
+ *
+ * A break is a CLOSE through the pivot. It used to be enough for the bar's
+ * high to touch it, and that was wrong twice over.
+ *
+ * Wrong on the merits: price that pokes the ceiling and closes back underneath
+ * is a failed breakout — supply met demand at the line — and calling that
+ * "breaking out now" inverts the meaning of the day. Both Minervini and
+ * Qullamaggie want the close through the pivot.
+ *
+ * Wrong mechanically: four detectors derive their pivot from bar i itself
+ * (`max(h[i], h[i-1])` for the MA pullback, `min(pivot, h[i])` for the pocket
+ * pivot, a highest-high window ending at i for the episodic pivot and the
+ * inside coil). For those, `h[i] >= pivot` held by construction, so the test
+ * asked a question that could only be answered yes. Measured on a live scan:
+ * 153 of 153 TRIGGERED rows had a pivot equal to that day's high, and not one
+ * had closed above its own trigger. The top of every scan was a tautology.
+ *
+ * Comparing closes fixes both at the source. A pivot at or above the bar's
+ * high can no longer be "already broken", so the forward buy-stops those
+ * detectors describe now read as IMMINENT — which is what they are.
  */
 export function classifyState(s, ind, i, pivot) {
   const c = s.c[i];
   const adr = ind.adr20[i] > 0 ? ind.adr20[i] : 3;
   const distPct = ((pivot - c) / c) * 100;
 
-  if (s.h[i] >= pivot) {
-    // Broke today. If it also closed far above, treat it as extended instead —
-    // a 10% gap through the pivot is not an entry, it is a chase.
-    const beyond = ((c - pivot) / pivot) * 100;
-    return beyond > adr * EXTENDED_ADR_MULT ? STATE.EXTENDED : STATE.TRIGGERED;
-  }
   if (c > pivot) {
+    // Closed through it. If it closed far through, that is a chase, not an entry.
     const beyond = ((c - pivot) / pivot) * 100;
     return beyond > adr * EXTENDED_ADR_MULT ? STATE.EXTENDED : STATE.TRIGGERED;
   }
@@ -78,11 +98,16 @@ export function closeSpreadPct(s, i, len = 10) {
 /**
  * Locate the consolidation that price is currently sitting in.
  *
- * Strategy: try several lookback windows, and for each, take the window's
- * highest high as a candidate ceiling. A window is a valid base when price has
- * spent the whole window under that ceiling, the drawdown from it is not
- * catastrophic, and the ceiling is not so old that it has become irrelevant.
- * Candidates are scored and the best one wins.
+ * Strategy: try several lookback windows, and for each, take the highest high
+ * of the window's older bars as a candidate ceiling — a level the market set
+ * and then left behind, never one the bar under test just printed. A window is
+ * a valid base when the drawdown from that ceiling is not catastrophic, price
+ * has not run absurdly far above it, and the ceiling is not so old it has
+ * become irrelevant. Candidates are scored and the best one wins.
+ *
+ * `fromHighPct` may be positive: price through the ceiling is a breakout from
+ * this base, which is a state of the base and not the end of it. The caller
+ * reads that off `classifyState`.
  *
  * @returns {null|{startIdx,endIdx,len,high,highIdx,low,lowIdx,depthPct,
  *                 fromHighPct,tightness,volTrend,score}}
@@ -90,21 +115,44 @@ export function closeSpreadPct(s, i, len = 10) {
 export function findBase(s, ind, i, { minLen = 10, maxLen = 130 } = {}) {
   if (i < minLen + 5) return null;
 
+  const adr = ind.adr20[i] > 0 ? ind.adr20[i] : 3;
+  // How far above the ceiling price may sit and still be read off this base.
+  // Deliberately wider than EXTENDED_ADR_MULT, so "already ran too far" stays a
+  // state the scanner can report rather than a base that stops existing.
+  const maxAbovePct = Math.max(2, adr * 4);
+
   let best = null;
   for (let len = minLen; len <= maxLen; len += len < 30 ? 3 : 8) {
     const start = i - len + 1;
     if (start < 1) break;
 
-    // Ceiling = highest high in the window.
+    // Ceiling = highest high in the window, excluding the last few bars.
+    //
+    // It used to run to i, and that made every breakout invisible. The moment
+    // price cleared the old ceiling, `high` became today's high, `barsSinceHigh`
+    // fell to 0, the guard below rejected the window, and the setup vanished at
+    // exactly the bar it triggered. Measured over 42,600 bars: the VCP produced
+    // 6 TRIGGERED signals out of 5,677 and the flat base 16 out of 7,630 — 0.2%
+    // — while the detectors that read their pivot off bar i fired constantly.
+    // "Breaking out now" therefore meant one of the loose detectors 99.4% of
+    // the time, and the four real base patterns could not reach the top of a
+    // scan at all. A ceiling is a level the market set and then left behind.
+    const ceilEnd = i - MIN_BARS_SINCE_HIGH;
+    if (ceilEnd <= start) continue;
+
     let high = -Infinity;
     let highIdx = start;
-    let low = Infinity;
-    let lowIdx = start;
-    for (let k = start; k <= i; k++) {
+    for (let k = start; k <= ceilEnd; k++) {
       if (s.h[k] > high) {
         high = s.h[k];
         highIdx = k;
       }
+    }
+    // The floor spans the whole window: a shakeout on the most recent bars is
+    // part of the base even though it cannot set the ceiling.
+    let low = Infinity;
+    let lowIdx = start;
+    for (let k = start; k <= i; k++) {
       if (s.l[k] < low) {
         low = s.l[k];
         lowIdx = k;
@@ -115,12 +163,12 @@ export function findBase(s, ind, i, { minLen = 10, maxLen = 130 } = {}) {
     const depthPct = ((high - low) / high) * 100;
     if (depthPct > 45) continue;                       // that is a downtrend, not a base
     const barsSinceHigh = i - highIdx;
-    if (barsSinceHigh < 2) continue;                   // the high is today: nothing has formed
     if (barsSinceHigh > len * 0.9) continue;           // ceiling set at the very start and never revisited
 
-    // Price must currently be under the ceiling but not collapsed.
+    // Price may be under the ceiling, or through it by a sane amount. A
+    // breakout is a state of this base, not the end of it. Collapsed still is.
     const fromHighPct = ((s.c[i] - high) / high) * 100;
-    if (fromHighPct > 1) continue;
+    if (fromHighPct > maxAbovePct) continue;
     if (fromHighPct < -35) continue;
 
     const tight = tightness(s, ind, i, Math.min(10, len));

@@ -13,6 +13,7 @@
 import { ramp, clamp } from '../util.js';
 import {
   STATE,
+  MIN_BARS_SINCE_HIGH,
   findBase,
   contractions,
   isContracting,
@@ -154,13 +155,18 @@ export function detectCupHandle(s, ind, i) {
   if (posInBase < 0.2 || posInBase > 0.8) return null;
   if (lowIdx <= highIdx) return null;                     // low must come after the left rim
 
-  // Right side must have recovered most of the cup.
-  const rightHigh = highestHigh(s, lowIdx, i);
+  // Right side must have recovered most of the cup. The rim is measured up to
+  // a couple of bars back for the same reason as the flag above: taken to i, it
+  // became today's high on the breakout bar, the handle collapsed to zero
+  // length and the setup vanished exactly when it fired.
+  const rimEnd = i - MIN_BARS_SINCE_HIGH;
+  if (rimEnd <= lowIdx) return null;
+  const rightHigh = highestHigh(s, lowIdx, rimEnd);
   const recovery = (rightHigh - low) / Math.max(1e-9, high - low);
   if (recovery < 0.62) return null;
 
   // Handle: the pullback from the right rim, in the upper half of the cup.
-  const rightHighIdx = findIdxOfHigh(s, lowIdx, i, rightHigh);
+  const rightHighIdx = findIdxOfHigh(s, lowIdx, rimEnd, rightHigh);
   const handleLen = i - rightHighIdx;
   if (handleLen < 3 || handleLen > 30) return null;
   const handleLow = lowestLow(s, rightHighIdx, i);
@@ -245,8 +251,17 @@ export function detectHighTightFlag(s, ind, i) {
   if (bestRun < 70 || poleStart < 0) return null;
 
   // Flag: short, shallow pause off the high.
-  const hi = highestHigh(s, poleStart, i);
-  const hiIdx = findIdxOfHigh(s, poleStart, i, hi);
+  //
+  // The pole high is measured up to a couple of bars back. Running the window
+  // to i meant that on the day price cleared the flag, `hi` became today's own
+  // high, `flagLen` collapsed to 0 and the detector returned null — so a high
+  // tight flag could be watched all the way up to its breakout and then
+  // disappeared on the one bar that mattered. 2 TRIGGERED signals out of 1,605
+  // setups, before this.
+  const flagEnd = i - MIN_BARS_SINCE_HIGH;
+  if (flagEnd <= poleStart) return null;
+  const hi = highestHigh(s, poleStart, flagEnd);
+  const hiIdx = findIdxOfHigh(s, poleStart, flagEnd, hi);
   const flagLen = i - hiIdx;
   if (flagLen < 3 || flagLen > 28) return null;
 
@@ -316,8 +331,11 @@ export function detectEpisodicPivot(s, ind, i) {
   const gapVol = ind.volRatio[gapIdx];
   const barsSince = i - gapIdx;
 
-  // Trigger: the high of the gap day (or the highest high since it).
-  const pivot = highestHigh(s, gapIdx, i);
+  // Trigger: the high of the gap day, or the highest high since it — measured
+  // up to a couple of bars back. Running the window to i made the pivot equal
+  // today's high on every new high, so the setup reported itself as breaking
+  // out for free.
+  const pivot = highestHigh(s, gapIdx, Math.max(gapIdx, i - MIN_BARS_SINCE_HIGH + 1));
   // Never let the stock give back the gap — the gap-day low is the line.
   const swingLow = Math.max(lowestLow(s, gapIdx, i), s.l[gapIdx]);
   const stop = stopFor(s, ind, i, pivot, swingLow);
@@ -507,7 +525,9 @@ export function detectInsideCoil(s, ind, i) {
   const tight = tightness(s, ind, i, Math.max(3, coil));
   if (!(tight < 0.85)) return null;
 
-  const pivot = highestHigh(s, i - coil, i);
+  // The coil's ceiling is set by the bars that built it, not by the bar being
+  // classified — the inside-bar rule already means today sits under it.
+  const pivot = highestHigh(s, i - coil, Math.max(i - coil, i - MIN_BARS_SINCE_HIGH + 1));
   const swingLow = lowestLow(s, i - coil - 2, i);
   const stop = stopFor(s, ind, i, pivot, swingLow);
 

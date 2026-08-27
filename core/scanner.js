@@ -33,6 +33,12 @@ import { cachedUniverse } from './universe.js';
  * @param {number}  [opts.maxRiskPct]
  * @param {string}  [opts.exchange]    'all' | 'nasdaq' | 'nyse' | 'amex'
  */
+/**
+ * Ceiling on the displayed reward-to-risk. Beyond this the ratio is reporting a
+ * stop too tight to survive, not a target worth reaching.
+ */
+const MAX_DISPLAYED_RR = 20;
+
 /** Breaking out first, then imminent, then building. */
 const STATE_ORDER = { TRIGGERED: 0, IMMINENT: 1, FORMING: 2, EXTENDED: 3 };
 const stateRank = (s) => STATE_ORDER[s] ?? 9;
@@ -145,9 +151,6 @@ export function runScan(opts = {}) {
       const stats = starStats(stars, setup.type);
       const rr = estimateRR(setup, ind, i);
 
-      if (stars == null) counts.unmeasured++;
-      rowDays.set(s.t[i], (rowDays.get(s.t[i]) ?? 0) + 1);
-
       rows.push({
         symbol,
         name: nameOf.get(symbol) ?? symbol,
@@ -186,8 +189,6 @@ export function runScan(opts = {}) {
         histTrades: stats?.trades ?? null,
       });
 
-      byState[setup.state] = (byState[setup.state] ?? 0) + 1;
-      byType[setup.type] = (byType[setup.type] ?? 0) + 1;
     }
   }
 
@@ -220,6 +221,18 @@ export function runScan(opts = {}) {
   counts.duplicateSetups = rows.length - deduped.length;
   rows.length = 0;
   rows.push(...deduped);
+
+  // Everything that describes the result set is counted here, on the rows that
+  // are actually returned. Counting inside the detector loop meant the state
+  // and setup tallies were pre-dedupe while the table was post-dedupe: a scan
+  // showing 211 rows reported 282 across its chips, and the two never added up.
+  for (const r of rows) {
+    byState[r.state] = (byState[r.state] ?? 0) + 1;
+    byType[r.setup] = (byType[r.setup] ?? 0) + 1;
+    if (r.stars == null) counts.unmeasured++;
+    const d = day - r.barLagDays;
+    rowDays.set(d, (rowDays.get(d) ?? 0) + 1);
+  }
 
   // Rank: breaking out now first, then imminent, then forming; stars and score
   // break ties within each state.
@@ -289,7 +302,13 @@ function estimateRR(setup, ind, i) {
   const depth = setup.features.baseDepthPct ?? setup.features.flagDepthPct ?? setup.features.handleDepthPct ?? 12;
   const measured = setup.pivot * (1 + Math.max(depth, 8) / 100);
   const adrTarget = setup.pivot * (1 + (ind.adr20[i] || 4) * 0.08);
-  return round((Math.max(measured, adrTarget) - setup.pivot) / risk, 2);
+  const rr = (Math.max(measured, adrTarget) - setup.pivot) / risk;
+  // Capped, because past this point the number stops describing the trade. A
+  // ratio of 110:1 — which the inside coil was reporting — never means the
+  // target is far away, it means the stop is a fraction of a percent below the
+  // entry and will be taken out by the spread. Showing it as the best
+  // reward-to-risk on the screen inverts the ranking.
+  return round(Math.min(rr, MAX_DISPLAYED_RR), 2);
 }
 
 /**
