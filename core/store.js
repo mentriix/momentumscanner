@@ -493,6 +493,29 @@ export function loadMany(symbols) {
 }
 
 /** Index of the last bar with t <= day, or -1. Binary search. */
+/**
+ * A copy of `s` with every bar after `lastDay` dropped.
+ *
+ * The bar of a session that is still trading is not a daily bar. Its high, low
+ * and close are only where the tape happens to be right now, yet once stored it
+ * is indistinguishable from a settled one: a breakout gets judged against a
+ * close with hours left to move, a pivot is set from an intraday high that may
+ * not survive the afternoon, and ADR and ATR take in a range that is not a
+ * range yet.
+ *
+ * Returns the series unchanged when it already ends at or before `lastDay`, so
+ * this is free on the normal path.
+ */
+export function truncateAfter(s, lastDay) {
+  if (!s.n || s.t[s.n - 1] <= lastDay) return s;
+  const n = indexAtOrBefore(s, lastDay) + 1;
+  const out = allocSeries(s.symbol, n);
+  for (const k of ['t', 'o', 'h', 'l', 'c', 'v', 'ac']) out[k].set(s[k].subarray(0, n));
+  out.adjMode = s.adjMode;
+  out.adjEpoch = s.adjEpoch;
+  return out;
+}
+
 export function indexAtOrBefore(series, day) {
   const t = series.t;
   let lo = 0;

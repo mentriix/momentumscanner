@@ -290,13 +290,27 @@ export default function DataPage() {
                   ? 'Ratings come from an evidence model fitted on backtested trades and validated on a holdout.'
                   : 'Ratings use composite-score bands from the last backtest.'
                 : 'No calibration yet — ratings fall back to fixed thresholds and are marked uncalibrated everywhere they appear.'}
+              {settings?.autoCalibrate !== false
+                ? ' Rebuilt automatically at the end of every sync, so the scale always describes the bars you hold.'
+                : ' Automatic rebuilding is off, so this scale ages as the store moves on.'}
             </p>
           </div>
-          {status?.calibration && (
-            <button className="btn danger" disabled={Boolean(busy)} onClick={() => act('cal', () => api.clearCalibration(), 'Calibration cleared.')}>
-              Clear calibration
-            </button>
-          )}
+          <div className="acts">
+            {settings && (
+              <button
+                className={`chip ${settings.autoCalibrate !== false ? 'on' : ''}`}
+                onClick={() => saveField({ autoCalibrate: settings.autoCalibrate === false })}
+                title="Re-cut the star bands at the end of every sync"
+              >
+                Auto after sync
+              </button>
+            )}
+            {status?.calibration && (
+              <button className="btn danger" disabled={Boolean(busy)} onClick={() => act('cal', () => api.clearCalibration(), 'Calibration cleared.')}>
+                Clear calibration
+              </button>
+            )}
+          </div>
         </div>
 
         {status?.calibration && (

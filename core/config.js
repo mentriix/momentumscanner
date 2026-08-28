@@ -62,6 +62,12 @@ export const DEFAULT_SETTINGS = {
   // Ordered provider chain. The first that can serve a request wins; on failure
   // the next is tried. Keys live in `apiKeys`.
   providers: ['yahoo', 'nasdaq'],
+
+  // Re-cut the star scale whenever a sync changes the store. A calibration
+  // describes one specific body of trades, so new bars date it; leaving the
+  // rebuild to a button made "no calibration, stars are decoration" the normal
+  // state of the app rather than the exceptional one.
+  autoCalibrate: true,
   apiKeys: { alpaca: '', alpacaSecret: '', polygon: '', tiingo: '' },
 
   // Universe

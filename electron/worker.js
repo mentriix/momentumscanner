@@ -45,6 +45,9 @@ if (workerData?.dataRoot) setDataRoot(workerData.dataRoot);
  */
 const storeLock = createStoreLock();
 
+/** Backtest run the automatic calibration overwrites each time. */
+const AUTO_RUN = 'auto';
+
 /** How each job touches the bar store. Anything absent does not touch it. */
 export const ACCESS = {
   sync: 'write',
@@ -164,7 +167,12 @@ const METHODS = {
     }
     const res = await syncHistory(opts);
     clearDatasetCache();
-    return res;
+    // The store just moved, so whatever star scale was in force describes a
+    // population that no longer exists. Rebuilt here, inside the same job and
+    // the same store lock, so the app is never left rating setups against
+    // yesterday's evidence.
+    const calibration = getSettings().autoCalibrate === false ? null : recalibrate(emit, signal);
+    return { ...res, calibration };
   },
 
   /**
@@ -239,6 +247,45 @@ const METHODS = {
     return { removed };
   },
 };
+
+/**
+ * Backtest the current store and re-cut the star scale from it.
+ *
+ * Everything this needs is already on disk, and a full run over three years of
+ * ~3,200 symbols takes about twelve seconds, so it is cheap enough to redo
+ * every time the bars change rather than asking the user to remember.
+ *
+ * A failure must not fail the sync that called it. The bars are written by
+ * then, and the worst outcome is that the previous calibration stays in place —
+ * which is where the app was a moment ago. `calibrateStars` already refuses to
+ * rate anything with a scale that separates nothing, so an unusable result is
+ * reported rather than quietly worn.
+ *
+ * The run is saved under a fixed name so the automatic ones replace each other
+ * instead of filling the backtests folder with a 33MB file per sync.
+ */
+function recalibrate(emit, signal) {
+  try {
+    emit?.({ phase: 'calibrate', message: 'Backtesting the updated store…' });
+    const res = runBacktest({ signal });
+    if (res.aborted) return { ok: false, note: 'cancelled before the scale could be cut' };
+
+    writeJsonAtomic(path.join(paths.backtests, `${AUTO_RUN}.json`), res, { pretty: false });
+
+    emit?.({ phase: 'calibrate', message: 'Cutting star bands…' });
+    const weights = fitWeights(res.trades);
+    const model = fitModel(res.trades);
+    const cal = calibrateStars(res.trades, {
+      weights: weights.ok && weights.adopt ? weights.weights : null,
+      model: model.ok ? model : null,
+    });
+    clearDatasetCache();
+    return { ok: true, run: AUTO_RUN, usable: cal.usable, trades: cal.trades, note: cal.note };
+  } catch (err) {
+    console.warn('[calibrate] automatic calibration failed:', err.message);
+    return { ok: false, note: err.message };
+  }
+}
 
 function sanitize(name) {
   return String(name ?? 'run').replace(/[^A-Za-z0-9._-]/g, '_');

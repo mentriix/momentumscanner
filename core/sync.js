@@ -17,8 +17,19 @@ import { fetchUniverse } from './universe.js';
 import * as providers from './providers/index.js';
 import * as nasdaq from './providers/nasdaq.js';
 import {
-  seriesFromRows, mergeSeries, writeSeries, readSeries, readHeaders, storeSize,
-  listStoredSymbols, deleteSeries, checkContinuity, findAdjustmentBreaks, ADJ, ADJ_LABEL,
+  seriesFromRows,
+  mergeSeries,
+  writeSeries,
+  readSeries,
+  readHeaders,
+  storeSize,
+  listStoredSymbols,
+  deleteSeries,
+  checkContinuity,
+  findAdjustmentBreaks,
+  ADJ,
+  ADJ_LABEL,
+  truncateAfter,
 } from './store.js';
 import { getSettings, paths, writeJsonAtomic, readJsonSafe } from './config.js';
 import { toEpochDay, pool, sleep } from './util.js';
@@ -36,19 +47,39 @@ const TODAY = () => toEpochDay(Date.now());
  * of 2,462 symbols skipped by a sync run on a trading day.
  *
  * The right question is not how many calendar days have passed but whether the
- * session that would produce a new bar has finished. Bars are stamped in UTC
- * days, and a US session closes at 20:00 or 21:00 UTC depending on daylight
- * saving, so a session is complete once the clock passes 21:00 UTC on a
- * weekday. Before that, the newest completable bar is the previous weekday.
+ * session that would produce a new bar has finished. That is a question about
+ * New York, so it is asked in New York: the close is 16:00 ET, plus a margin
+ * for the consolidated tape settling and the provider writing the bar.
+ *
+ * Reading the clock in UTC instead, as this did, is off by an hour for half the
+ * year — 21:00 UTC is a comfortable hour past the close in summer and the exact
+ * moment of the close in winter, so the margin was either too generous or
+ * absent depending on the date. Asking ET directly makes it the same margin in
+ * both, which is both safer in winter and an earlier bar in summer.
  *
  * Holidays are not modelled: on a holiday this returns a day for which no bar
  * exists, the fetch comes back empty, and the symbol is retried next run. That
  * costs a request and cannot produce a wrong bar, which is the right way round.
  */
+const SESSION_SETTLED_ET_MINUTES = 16 * 60 + 20;
+
+const ET_CLOCK = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
+
 export function lastCompletedSession(now = Date.now()) {
-  const d = new Date(now);
-  let day = Math.floor(now / 86400000);
-  const closed = d.getUTCHours() >= 21;
+  const parts = ET_CLOCK.formatToParts(new Date(now));
+  const at = (type) => Number(parts.find((p) => p.type === type)?.value);
+  // The calendar date in New York, as an epoch day. Built through Date.UTC so
+  // the machine's own timezone never enters into it.
+  let day = Math.floor(Date.UTC(at('year'), at('month') - 1, at('day')) / 86400000);
+  const closed = at('hour') * 60 + at('minute') >= SESSION_SETTLED_ET_MINUTES;
   if (!closed) day -= 1;
   // Walk back off the weekend.
   for (let guard = 0; guard < 5; guard++) {
@@ -244,10 +275,17 @@ export async function syncHistory(opts = {}) {
     if ((h.adjMode ?? ADJ.UNKNOWN) === ADJ.UNKNOWN) {
       return { symbol, fromDay: historyStart, mode: 'full', why: 'unknown adjustment basis' };
     }
-    if (h.lastDay >= session) return { symbol, mode: 'skip' };
+    if (h.lastDay === session) return { symbol, mode: 'skip' };
+    // A file reaching PAST the last completed session holds a bar for a session
+    // that is still trading. It is not current, it is contaminated — and the
+    // test here used to be `>=`, which read exactly that as up to date and
+    // skipped the symbol on every run, so the partial bar could never be
+    // cleaned up. Refetching from the last settled session lets applyRows drop
+    // it. Observed live: 232 symbols pinned to a session two hours from close.
+    const from = Math.min(h.lastDay, session);
     // The overlap is what continuity is checked against, so it has to be wide
     // enough to survive a holiday week.
-    return { symbol, fromDay: h.lastDay - 10, mode: 'incremental' };
+    return { symbol, fromDay: from - 10, mode: 'incremental' };
   });
 
   const work = plan.filter((p) => p.mode !== 'skip');
@@ -395,7 +433,12 @@ export async function syncHistory(opts = {}) {
  *          re-download the full range before this batch can be used.
  */
 function applyRows(symbol, rows, stats, adjMode = ADJ.UNKNOWN, { rebuild = false } = {}) {
-  const incoming = seriesFromRows(symbol, rows, adjMode, TODAY());
+  // Providers serve the session that is running right now, and its bar is not a
+  // daily bar — see truncateAfter. It is refused on the way in, and the merged
+  // result is trimmed as well so a partial bar already on disk is cleaned up
+  // rather than preserved by the merge.
+  const session = lastCompletedSession();
+  const incoming = seriesFromRows(symbol, rows.filter((r) => r.t <= session), adjMode, TODAY());
   if (!incoming.n) {
     stats.empty++;
     return 'empty';
@@ -450,7 +493,7 @@ function applyRows(symbol, rows, stats, adjMode = ADJ.UNKNOWN, { rebuild = false
     }
   }
 
-  const merged = existing ? mergeSeries(existing, incoming) : incoming;
+  const merged = truncateAfter(existing ? mergeSeries(existing, incoming) : incoming, session);
   merged.symbol = symbol;
   merged.adjMode = adjMode;
   merged.adjEpoch = TODAY();

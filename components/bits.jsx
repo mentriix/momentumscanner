@@ -45,7 +45,12 @@ export function Stars({ n, source, expectedR, size = 13 }) {
     : `${n}/5 — ${label}`;
 
   return (
-    <span className="wrap" title={title}>
+    // An uncalibrated rating is drawn in the muted foreground rather than the
+    // star colour. `calibrated` was computed here and then never used, so fixed
+    // fallback thresholds rendered in exactly the same gold as bands measured
+    // against real trades — the tooltip was the only thing that told them
+    // apart, and nobody hovers a whole table.
+    <span className={`wrap ${calibrated ? '' : 'raw'}`} title={title}>
       {[1, 2, 3, 4, 5].map((k) => (
         <svg key={k} width={size} height={size} viewBox="0 0 24 24" className={k <= n ? 'on' : 'off'}>
           <path
@@ -65,6 +70,9 @@ export function Stars({ n, source, expectedR, size = 13 }) {
           gap: 1px;
           color: var(--star);
           line-height: 0;
+        }
+        .raw {
+          color: var(--fg-3);
         }
         .off {
           opacity: 0.28;

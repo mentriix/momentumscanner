@@ -102,3 +102,68 @@ test('the bundled fallback is used when nothing is cached, but never persisted',
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// The session that is still trading
+// ─────────────────────────────────────────────────────────────────────────────
+
+const day = (iso) => Math.floor(Date.parse(`${iso}T00:00:00Z`) / 86400000);
+
+test('a session is not complete until New York has closed', async () => {
+  const { lastCompletedSession } = await import('../core/sync.js');
+
+  // Thursday 2026-08-28, 14:07 in New York — the session is halfway through.
+  assert.equal(
+    lastCompletedSession(Date.parse('2026-08-28T18:07:00Z')),
+    day('2026-08-27'),
+    'a session still trading must not count as complete',
+  );
+
+  // 16:05 ET: the bell has gone but the tape is still settling.
+  assert.equal(lastCompletedSession(Date.parse('2026-08-28T20:05:00Z')), day('2026-08-27'));
+
+  // 16:25 ET: settled.
+  assert.equal(lastCompletedSession(Date.parse('2026-08-28T20:25:00Z')), day('2026-08-28'));
+});
+
+test('the close is read in New York, not in UTC', async () => {
+  const { lastCompletedSession } = await import('../core/sync.js');
+
+  // January: New York is on EST, so 16:20 ET is 21:20 UTC. Reading the clock as
+  // UTC put the boundary at 21:00 — the exact moment of the close, with no room
+  // for the tape to settle.
+  assert.equal(lastCompletedSession(Date.parse('2026-01-15T21:10:00Z')), day('2026-01-14'));
+  assert.equal(lastCompletedSession(Date.parse('2026-01-15T21:25:00Z')), day('2026-01-15'));
+
+  // July: New York is on EDT, so the same instant is an hour later in the
+  // session and the bar is available sooner than the UTC rule allowed.
+  assert.equal(lastCompletedSession(Date.parse('2026-07-15T20:25:00Z')), day('2026-07-15'));
+});
+
+test('the weekend walks back to Friday', async () => {
+  const { lastCompletedSession } = await import('../core/sync.js');
+  // Sunday evening.
+  assert.equal(lastCompletedSession(Date.parse('2026-08-30T22:00:00Z')), day('2026-08-28'));
+  // Saturday morning, before any close.
+  assert.equal(lastCompletedSession(Date.parse('2026-08-29T12:00:00Z')), day('2026-08-28'));
+});
+
+test('a bar from a session still trading is dropped, not stored', async () => {
+  const { seriesFromRows, truncateAfter, ADJ } = await import('../core/store.js');
+
+  const rows = [];
+  for (let d = day('2026-08-20'); d <= day('2026-08-28'); d++) {
+    rows.push({ t: d, o: 10, h: 11, l: 9, c: 10, v: 1000, ac: 10 });
+  }
+  const s = seriesFromRows('TEST', rows, ADJ.SPLIT_DIV, 0);
+  assert.equal(s.t[s.n - 1], day('2026-08-28'));
+
+  const cut = truncateAfter(s, day('2026-08-27'));
+  assert.equal(cut.t[cut.n - 1], day('2026-08-27'));
+  assert.equal(cut.n, s.n - 1);
+  assert.equal(cut.adjMode, ADJ.SPLIT_DIV, 'provenance must survive the trim');
+
+  // Nothing to drop is the common case and must not copy.
+  assert.equal(truncateAfter(cut, day('2026-08-27')), cut);
+  assert.equal(truncateAfter(cut, day('2026-09-30')), cut);
+});
