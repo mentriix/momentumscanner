@@ -194,8 +194,14 @@ export function scoreSetup({ s, ind, i, setup, rsRank = 50, regimeScore = 50, we
  *
  * Measured on the population the table actually shows — after the shipped
  * filters and after one-row-per-symbol — pooled over 40 sessions of the stored
- * history: 7,481 rows, quintiles at 56.1 / 59.4 / 62.7 / 66.6, which put a
+ * history: 6,566 rows, quintiles at 54.1 / 58.1 / 62.0 / 66.0, which put a
  * fifth of rows in each band.
+ *
+ * Re-measured after the state classifier tightened. Requiring a close through
+ * the pivot moved a lot of rows out of TRIGGERED, and TRIGGERED scores full
+ * marks on proximity, so the whole distribution shifted down and the old cuts
+ * left 28% of rows on one star. Any change to what the detectors emit or what
+ * the filters keep moves this scale, and it has to be re-measured when it does.
  *
  * Getting that population right is the whole difficulty, and two earlier sets
  * of cuts got it wrong in opposite directions.
@@ -220,7 +226,7 @@ export function scoreSetup({ s, ind, i, setup, rsRank = 50, regimeScore = 50, we
  * take over and the stars gain a measured expectancy on top of the ranking.
  * That is a bonus, not a prerequisite.
  */
-export const DEFAULT_STAR_CUTS = [56, 59.5, 63, 66.5];
+export const DEFAULT_STAR_CUTS = [54, 58, 62, 66];
 
 let _cal = null;
 let _calLoadedAt = 0;
