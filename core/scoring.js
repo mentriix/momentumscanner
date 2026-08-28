@@ -208,12 +208,13 @@ export function scoreSetup({ s, ind, i, setup, rsRank = 50, regimeScore = 50, we
  *
  * The cut sits at the median of the population that reaches the table, measured
  * on the shipped filters after one-row-per-symbol and pooled over 58 sessions
- * of the stored history: 13,046 rows, p10 52.2, median 60.7, p90 72.5.
+ * of the stored history: 13,046 rows, p10 0.0062, median 0.0866, p90 0.1933.
+ * It is a rank in R, produced by RANK_FACTORS below, not a composite score.
  *
- * Measure it with the rating filter off. The first attempt pooled sessions that
- * were still being filtered by a saved minimum rating, so only high scorers
- * reached the sample and the cut came out ten points too high — which put the
- * whole of a typical day in the top band. It is a ranking and makes no
+ * Measure it with the rating filter off. An earlier attempt pooled sessions
+ * that were still being filtered by a saved minimum rating, so only the top of
+ * the population reached the sample and the cut came out far too high — which
+ * put the whole of a typical day in the top band. It is a ranking and makes no
  * claim about return; a validated model supplies that when one exists.
  * Uncalibrated ratings are drawn muted, so which one is on screen is visible
  * without hovering.
@@ -221,7 +222,66 @@ export function scoreSetup({ s, ind, i, setup, rsRank = 50, regimeScore = 50, we
  * Any change to what the detectors emit or what the filters keep moves this
  * population, and the cut has to be re-measured when it does.
  */
-export const DEFAULT_STAR_CUTS = [60.7];
+export const DEFAULT_STAR_CUTS = [0.0866];
+
+/**
+ * What the uncalibrated rating actually ranks on.
+ *
+ * Not the composite score. The composite is built from relative strength, ADR,
+ * trend health and volume, and walked forward across 2017-2026 it ranks
+ * BACKWARDS: taking its top half against its bottom half lost in 6 of 9 years,
+ * and inside an ordinary filter of RS >= 70 and ADR >= 3 it lost in 7 of 7, by
+ * 0.145R at 7.0 standard errors. The band called "Preferred" was marking the
+ * worse half of the table, hardest exactly where the filters were tightest.
+ *
+ * There is a second, quieter problem with using it: the filters are made of the
+ * same ingredients, so once they are tight everything that survives scores high
+ * and the rating collapses into one band. It was both wrong and, where it was
+ * not wrong, useless.
+ *
+ * These four are what survived a walk-forward screen of all 25 recorded
+ * features, and they are close to independent of what the filter bar controls.
+ * On the same test the ranking below held in 7 of 9 years overall (+0.046R,
+ * 2.0 SE) and in 7 of 7 inside RS >= 70 / ADR >= 3 (+0.113R, 3.8 SE).
+ *
+ * Bucket edges are quintiles of 97,110 backtested trades over nine years; the
+ * lifts are each bucket's expectancy less the global mean, shrunk toward zero
+ * by n/(n+300) so a thin bucket cannot shout. Both are re-measured whenever the
+ * detectors or the filters move the population — see the calibration, which
+ * replaces all of this the moment a model validates.
+ *
+ * Two of the four read backwards from intuition and are kept because the data
+ * is not a matter of opinion: a wider stop rates better than a tight one, and a
+ * setup well below its 52-week high rates better than one pressed against it.
+ */
+export const RANK_FACTORS = [
+  { key: 'aboveLowPct', edges: [21.3, 34.3, 52.7, 90.5], lifts: [-0.0541, -0.0219, -0.0055, 0.0052, 0.0761] },
+  { key: 'riskPct', edges: [4.88, 6.26, 7.82, 10.31], lifts: [-0.0229, -0.0329, -0.0397, 0.0075, 0.0881] },
+  { key: 'volDryUp', edges: [0.72, 0.85, 0.99, 1.22], lifts: [-0.031, -0.0036, 0.0046, 0.0113, 0.0185] },
+  { key: 'distHighPct', edges: [-24.17, -14.25, -8.05, -4.36], lifts: [0.031, 0.0033, 0.0178, -0.0096, -0.0424] },
+];
+
+/** Global expectancy the lifts are measured against, in R. */
+const RANK_BASE = 0.0341;
+
+/**
+ * The uncalibrated rank of one row, in the same units as the lifts (R).
+ *
+ * A feature the row does not carry contributes nothing rather than a guess,
+ * which is the same rule the evidence model follows.
+ */
+export function rankValue(features) {
+  if (!features) return null;
+  let v = RANK_BASE;
+  for (const f of RANK_FACTORS) {
+    const x = features[f.key];
+    if (!Number.isFinite(x)) continue;
+    let b = 0;
+    while (b < f.edges.length && x >= f.edges[b]) b++;
+    v += f.lifts[b];
+  }
+  return v;
+}
 
 export { RATING_LABEL, RATING_BANDS } from './ratings.js';
 
@@ -326,8 +386,14 @@ export function starsFor(score, setupType = null, row = null, calibration = unde
     }
   }
 
+  // Calibrated cuts are cut on the composite score, so they keep reading it.
+  // The uncalibrated fallback does not: see RANK_FACTORS for why the composite
+  // is the wrong thing to rank on.
+  const basis = source === 'default' ? rankValue(row?.features) : score;
+  if (!Number.isFinite(basis)) return { stars: null, source: 'unmeasured', cuts, expectedR: null, uncovered: [] };
+
   let stars = 1;
-  for (let k = 0; k < cuts.length; k++) if (score >= cuts[k]) stars = k + 2;
+  for (let k = 0; k < cuts.length; k++) if (basis >= cuts[k]) stars = k + 2;
   return { stars, source, cuts };
 }
 

@@ -350,3 +350,39 @@ test('a ceiling set at the very start of the window and never revisited is refus
   const base = findBase(s, ind, i, { minLen: 40, maxLen: 40 });
   assert.equal(base, null, 'the spike is a leftover, not a level this base works against');
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// The uncalibrated rating
+// ─────────────────────────────────────────────────────────────────────────────
+
+test('the fallback rating ranks on the survivor factors, not the composite score', async () => {
+  const { starsFor, rankValue, DEFAULT_STAR_CUTS } = await import('../core/scoring.js');
+
+  // Walked forward, the composite score ranks backwards: inside RS >= 70 and
+  // ADR >= 3 its top half lost to its bottom half in 7 of 7 years. A rating
+  // that still read it would mark the worse half Preferred, so a high score
+  // with weak factors must not reach the top band.
+  const weak = { aboveLowPct: 15, riskPct: 4.5, volDryUp: 0.6, distHighPct: -2 };
+  const strong = { aboveLowPct: 140, riskPct: 11, volDryUp: 1.4, distHighPct: -30 };
+
+  assert.ok(rankValue(strong) > rankValue(weak), 'the survivor factors must order these');
+
+  const rate = (features, score) =>
+    starsFor(score, 'VCP', { setup: 'VCP', state: 'IMMINENT', regime: 'NEUTRAL', features }, null);
+
+  // Same score, opposite factors: the rating must follow the factors.
+  assert.equal(rate(strong, 50).stars, 2);
+  assert.equal(rate(weak, 50).stars, 1);
+  // And a towering composite score cannot buy the top band on its own.
+  assert.equal(rate(weak, 99).stars, 1, 'the composite score must not drive the fallback');
+  assert.equal(rate(strong, 1).stars, 2);
+
+  assert.equal(DEFAULT_STAR_CUTS.length, 1, 'one cut, two bands');
+});
+
+test('a row with no features is unmeasured rather than bottom-rated', async () => {
+  const { starsFor } = await import('../core/scoring.js');
+  const out = starsFor(70, 'VCP', { setup: 'VCP', state: 'IMMINENT', regime: 'NEUTRAL' }, null);
+  assert.equal(out.stars, null, 'no evidence is not the same as a poor rating');
+  assert.equal(out.source, 'unmeasured');
+});
