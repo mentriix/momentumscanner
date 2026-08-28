@@ -141,7 +141,7 @@ export function SetupPill({ setup, also }) {
 }
 
 /**
- * How many of Minervini's nine trend-template conditions the row satisfies.
+ * How many of the eight trend-template conditions the row satisfies.
  *
  * The count and its nine flags were computed on every row and rendered
  * nowhere — the template existed only as an on/off filter, so there was no way

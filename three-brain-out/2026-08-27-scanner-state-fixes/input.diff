@@ -1,0 +1,1208 @@
+diff --git a/components/bits.jsx b/components/bits.jsx
+index d7e3c7b..58a9985 100644
+--- a/components/bits.jsx
++++ b/components/bits.jsx
+@@ -96,10 +96,163 @@ export function StatePill({ state }) {
+   );
+ }
+ 
+-export function SetupPill({ setup }) {
++/**
++ * The setup, plus how many other detectors agreed on the same chart.
++ *
++ * The scanner keeps one row per symbol — three rows for one ticker is one
++ * opportunity crowding two others off the screen, not three opportunities — and
++ * records the runners-up in `alsoSetups`. That half was computed and never
++ * shown, so 20% of what the detectors found disappeared with nothing on screen
++ * to say so. Several patterns firing on one chart is corroboration and belongs
++ * in front of the user.
++ */
++export function SetupPill({ setup, also }) {
++  const others = (also ?? []).filter((x) => x && x !== setup);
++  return (
++    <span className="wrap">
++      <span className="tag" style={{ color: 'var(--violet)', background: 'rgba(169,123,255,0.13)' }}>
++        {SETUP_LABEL[setup] ?? setup}
++      </span>
++      {others.length > 0 && (
++        <span
++          className="more"
++          title={`Also detected on this chart: ${others.map((x) => SETUP_LABEL[x] ?? x).join(', ')}`}
++        >
++          +{others.length}
++        </span>
++      )}
++      <style jsx>{`
++        .wrap {
++          display: inline-flex;
++          align-items: center;
++          gap: 4px;
++        }
++        .more {
++          font-size: 0.66rem;
++          color: var(--violet);
++          border: 1px solid rgba(169, 123, 255, 0.35);
++          border-radius: 3px;
++          padding: 0 3px;
++          cursor: help;
++        }
++      `}</style>
++    </span>
++  );
++}
++
++/**
++ * How many of Minervini's nine trend-template conditions the row satisfies.
++ *
++ * The count and its nine flags were computed on every row and rendered
++ * nowhere — the template existed only as an on/off filter, so there was no way
++ * to see whether a name cleared 9/9 or scraped 5/9, or which condition it
++ * missed. On a screen built around that template, that is the number to show.
++ */
++export function TrendCount({ row }) {
++  const n = row?.trendTemplate;
++  if (!Number.isFinite(n)) return <span className="mono muted">—</span>;
++  const size = row?.features?.trendTemplateSize ?? 8;
++  const flags = row?.features?.trendTemplateFlags;
++  const failed = flags
++    ? Object.entries(flags).filter(([, v]) => !v).map(([k]) => TREND_FLAG_LABEL[k] ?? k)
++    : [];
++  const title = failed.length
++    ? `Fails: ${failed.join(', ')}`
++    : `All ${size} trend-template conditions — relative strength is the Min RS filter, not one of these`;
++
++  return (
++    <span className={`cnt ${n >= size ? 'full' : n >= size - 2 ? 'near' : ''}`} title={title}>
++      {n}/{size}
++      <style jsx>{`
++        .cnt {
++          font-variant-numeric: tabular-nums;
++          font-size: 0.76rem;
++          color: var(--fg-3);
++          cursor: help;
++        }
++        .near {
++          color: var(--fg-2);
++        }
++        .full {
++          color: var(--green);
++          font-weight: 600;
++        }
++      `}</style>
++    </span>
++  );
++}
++
++/**
++ * The eight, in the words the UI uses elsewhere. Minervini's ninth condition,
++ * relative strength, is the scan's own Min RS control rather than one of these.
++ */
++const TREND_FLAG_LABEL = {
++  aboveMA150: 'price under the 150MA',
++  aboveMA200: 'price under the 200MA',
++  ma150AboveMA200: '150MA under the 200MA',
++  ma200Rising: '200MA not rising',
++  ma50AboveBoth: '50MA not above the 150/200',
++  aboveMA50: 'price under the 50MA',
++  above52wLowBy30: 'less than 30% off the 52w low',
++  within25OfHigh: 'more than 25% below the 52w high',
++};
++
++/**
++ * What the row's prices are standing on.
++ *
++ * A setup is a claim about a shape, and a shape drawn on a series the provider
++ * adjusted inconsistently with itself is a claim about an artefact. The store
++ * records both facts — the adjustment basis, and whether the series contains a
++ * split-shaped step on ordinary volume — and neither reached the screen. On the
++ * live store 47 of 211 rows sat on series of unknown basis, including the top
++ * row, and a symbol the validator flags as broken was rated four stars.
++ */
++export function DataFlags({ row }) {
++  const suspect = row?.adjSuspect;
++  const unknown = !suspect && row?.adjBasis === 'unknown';
++  const stale = row?.barLagDays > 0;
++  if (!suspect && !unknown && !stale) return null;
++
+   return (
+-    <span className="tag" style={{ color: 'var(--violet)', background: 'rgba(169,123,255,0.13)' }}>
+-      {SETUP_LABEL[setup] ?? setup}
++    <span className="flags">
++      {suspect && (
++        <b className="f bad" title="This series contains a split-shaped step on ordinary volume — the provider adjusted it inconsistently with itself. Re-sync before trusting the shape.">
++          !
++        </b>
++      )}
++      {unknown && (
++        <b className="f warn" title="The adjustment basis of this series was never recorded, so it is not known whether the history is split- and dividend-adjusted.">
++          ?
++        </b>
++      )}
++      {stale && (
++        <b className="f warn" title={`This row's newest bar is ${row.barLagDays} session${row.barLagDays === 1 ? '' : 's'} behind the scan date — the symbol did not sync.`}>
++          {row.barLagDays}d
++        </b>
++      )}
++      <style jsx>{`
++        .flags {
++          display: inline-flex;
++          gap: 3px;
++          margin-left: 5px;
++          vertical-align: middle;
++        }
++        .f {
++          font-size: 0.6rem;
++          line-height: 1.5;
++          padding: 0 3px;
++          border-radius: 3px;
++          cursor: help;
++        }
++        .bad {
++          color: var(--red);
++          background: var(--red-dim);
++        }
++        .warn {
++          color: var(--amber);
++          background: var(--amber-dim);
++        }
++      `}</style>
+     </span>
+   );
+ }
+diff --git a/core/indicators.js b/core/indicators.js
+index c83331d..8c9dca0 100644
+--- a/core/indicators.js
++++ b/core/indicators.js
+@@ -546,16 +546,20 @@ function relPerf(c, bench, lookback) {
+   return out;
+ }
+ 
+-/** Minervini's minimum relative-strength rank. */
++/**
++ * Minervini's minimum relative-strength rank — the value his tenth-decile rule
++ * amounts to, and the sensible setting for the scan's Min RS control.
++ *
++ * It is not applied here. See the note on `trendTemplate`.
++ */
+ export const TREND_TEMPLATE_MIN_RS = 70;
+ 
+-/** How many conditions the full template holds. */
+-export const TREND_TEMPLATE_SIZE = 9;
++/** How many conditions this template holds. */
++export const TREND_TEMPLATE_SIZE = 8;
+ 
+ /**
+- * Minervini's trend template, evaluated at bar i.
+- *
+- * All nine conditions, in the order he states them:
++ * Minervini's trend template, evaluated at bar i — the eight conditions that
++ * are purely a function of price and its moving averages:
+  *
+  *   1  price above the 150-day moving average
+  *   2  price above the 200-day
+@@ -565,27 +569,22 @@ export const TREND_TEMPLATE_SIZE = 9;
+  *   6  price above the 50-day
+  *   7  price at least 30% above its 52-week low
+  *   8  price within 25% of its 52-week high
+- *   9  relative-strength rank of 70 or better
+  *
+- * The ninth was missing. Eight conditions were implemented and the ninth —
+- * which is the one that separates a stock merely in an uptrend from a market
+- * leader — was left to the scoring layer, so "passes the trend template" could
+- * be true of a name lagging the index. Relative strength is not an optional
+- * extra in this screen; it is the point of it.
++ * His ninth — a relative-strength rank of 70 or better — is deliberately not
++ * one of them, because the scanner already has a Min RS control and that
++ * control is the honest place for it. Rank is the one condition of the nine
++ * that is not a property of the stock's own chart: it is a comparison against
++ * every other name in the universe, and where the bar sits is a judgement the
++ * user makes, not a constant.
+  *
+- * `rsRank` is the universe-wide 1-99 rank. Pass it. When it is absent the
+- * ninth condition cannot be evaluated and is counted as unmet, because a
+- * template that quietly grades itself out of eight is how this went wrong.
+- *
+- * `minRs` is the bar that rank has to clear, and it is a parameter rather than
+- * a constant because 70 is Minervini's floor, not a law. A scan set to demand
+- * RS 85 should have its template demand 85 too — otherwise the ninth condition
+- * is answering a different question from the one on screen.
+- *
+- * @param {number} [rsRank] universe-wide relative-strength rank, 1-99
+- * @param {number} [minRs]  the rank to clear; defaults to Minervini's 70
++ * Counting it here as well made the two disagree. The template took the Min RS
++ * value when one was set, but fell back to 70 when it was zero — so a scan with
++ * Min RS explicitly at 0 and the template switched on silently demanded RS 70
++ * anyway, against a control the user had just turned off. Now the template
++ * answers "is this chart in a stage-two uptrend", the Min RS box answers "is it
++ * leading", and neither one quietly does the other's job.
+  */
+-export function trendTemplate(s, ind, i, rsRank = null, minRs = TREND_TEMPLATE_MIN_RS) {
++export function trendTemplate(s, ind, i) {
+   const c = s.c[i];
+   const f = {
+     aboveMA150: c > ind.ma150[i],
+@@ -596,17 +595,8 @@ export function trendTemplate(s, ind, i, rsRank = null, minRs = TREND_TEMPLATE_M
+     aboveMA50: c > ind.ma50[i],
+     above52wLowBy30: ind.aboveLow[i] >= 30,
+     within25OfHigh: ind.distHigh[i] >= -25,
+-    // Named for the default rather than the value in force, so the key stays
+-    // stable for the evidence model's feature buckets.
+-    rsRank70: Number.isFinite(rsRank) && rsRank >= (minRs > 0 ? minRs : TREND_TEMPLATE_MIN_RS),
+   };
+   let count = 0;
+   for (const k in f) if (f[k] === true) count++;
+-  return {
+-    flags: f,
+-    count,
+-    size: TREND_TEMPLATE_SIZE,
+-    minRs: minRs > 0 ? minRs : TREND_TEMPLATE_MIN_RS,
+-    pass: count === TREND_TEMPLATE_SIZE,
+-  };
++  return { flags: f, count, size: TREND_TEMPLATE_SIZE, pass: count === TREND_TEMPLATE_SIZE };
+ }
+diff --git a/core/patterns/common.js b/core/patterns/common.js
+index 17499c8..81268a7 100644
+--- a/core/patterns/common.js
++++ b/core/patterns/common.js
+@@ -20,22 +20,42 @@ const IMMINENT_ADR_MULT = 1.5;
+ const IMMINENT_MAX_PCT = 4;
+ const EXTENDED_ADR_MULT = 2.5;
+ 
++/**
++ * How many bars must separate a base's ceiling from the bar being classified.
++ * A high set by the bar under test is not a ceiling, it is today's tick.
++ */
++export const MIN_BARS_SINCE_HIGH = 2;
++
+ /**
+  * Classify where price sits relative to the trigger.
+- * `triggeredToday` is true when this bar's high actually traded through it.
++ *
++ * A break is a CLOSE through the pivot. It used to be enough for the bar's
++ * high to touch it, and that was wrong twice over.
++ *
++ * Wrong on the merits: price that pokes the ceiling and closes back underneath
++ * is a failed breakout — supply met demand at the line — and calling that
++ * "breaking out now" inverts the meaning of the day. Both Minervini and
++ * Qullamaggie want the close through the pivot.
++ *
++ * Wrong mechanically: four detectors derive their pivot from bar i itself
++ * (`max(h[i], h[i-1])` for the MA pullback, `min(pivot, h[i])` for the pocket
++ * pivot, a highest-high window ending at i for the episodic pivot and the
++ * inside coil). For those, `h[i] >= pivot` held by construction, so the test
++ * asked a question that could only be answered yes. Measured on a live scan:
++ * 153 of 153 TRIGGERED rows had a pivot equal to that day's high, and not one
++ * had closed above its own trigger. The top of every scan was a tautology.
++ *
++ * Comparing closes fixes both at the source. A pivot at or above the bar's
++ * high can no longer be "already broken", so the forward buy-stops those
++ * detectors describe now read as IMMINENT — which is what they are.
+  */
+ export function classifyState(s, ind, i, pivot) {
+   const c = s.c[i];
+   const adr = ind.adr20[i] > 0 ? ind.adr20[i] : 3;
+   const distPct = ((pivot - c) / c) * 100;
+ 
+-  if (s.h[i] >= pivot) {
+-    // Broke today. If it also closed far above, treat it as extended instead —
+-    // a 10% gap through the pivot is not an entry, it is a chase.
+-    const beyond = ((c - pivot) / pivot) * 100;
+-    return beyond > adr * EXTENDED_ADR_MULT ? STATE.EXTENDED : STATE.TRIGGERED;
+-  }
+   if (c > pivot) {
++    // Closed through it. If it closed far through, that is a chase, not an entry.
+     const beyond = ((c - pivot) / pivot) * 100;
+     return beyond > adr * EXTENDED_ADR_MULT ? STATE.EXTENDED : STATE.TRIGGERED;
+   }
+@@ -78,11 +98,16 @@ export function closeSpreadPct(s, i, len = 10) {
+ /**
+  * Locate the consolidation that price is currently sitting in.
+  *
+- * Strategy: try several lookback windows, and for each, take the window's
+- * highest high as a candidate ceiling. A window is a valid base when price has
+- * spent the whole window under that ceiling, the drawdown from it is not
+- * catastrophic, and the ceiling is not so old that it has become irrelevant.
+- * Candidates are scored and the best one wins.
++ * Strategy: try several lookback windows, and for each, take the highest high
++ * of the window's older bars as a candidate ceiling — a level the market set
++ * and then left behind, never one the bar under test just printed. A window is
++ * a valid base when the drawdown from that ceiling is not catastrophic, price
++ * has not run absurdly far above it, and the ceiling is not so old it has
++ * become irrelevant. Candidates are scored and the best one wins.
++ *
++ * `fromHighPct` may be positive: price through the ceiling is a breakout from
++ * this base, which is a state of the base and not the end of it. The caller
++ * reads that off `classifyState`.
+  *
+  * @returns {null|{startIdx,endIdx,len,high,highIdx,low,lowIdx,depthPct,
+  *                 fromHighPct,tightness,volTrend,score}}
+@@ -90,21 +115,44 @@ export function closeSpreadPct(s, i, len = 10) {
+ export function findBase(s, ind, i, { minLen = 10, maxLen = 130 } = {}) {
+   if (i < minLen + 5) return null;
+ 
++  const adr = ind.adr20[i] > 0 ? ind.adr20[i] : 3;
++  // How far above the ceiling price may sit and still be read off this base.
++  // Deliberately wider than EXTENDED_ADR_MULT, so "already ran too far" stays a
++  // state the scanner can report rather than a base that stops existing.
++  const maxAbovePct = Math.max(2, adr * 4);
++
+   let best = null;
+   for (let len = minLen; len <= maxLen; len += len < 30 ? 3 : 8) {
+     const start = i - len + 1;
+     if (start < 1) break;
+ 
+-    // Ceiling = highest high in the window.
++    // Ceiling = highest high in the window, excluding the last few bars.
++    //
++    // It used to run to i, and that made every breakout invisible. The moment
++    // price cleared the old ceiling, `high` became today's high, `barsSinceHigh`
++    // fell to 0, the guard below rejected the window, and the setup vanished at
++    // exactly the bar it triggered. Measured over 42,600 bars: the VCP produced
++    // 6 TRIGGERED signals out of 5,677 and the flat base 16 out of 7,630 — 0.2%
++    // — while the detectors that read their pivot off bar i fired constantly.
++    // "Breaking out now" therefore meant one of the loose detectors 99.4% of
++    // the time, and the four real base patterns could not reach the top of a
++    // scan at all. A ceiling is a level the market set and then left behind.
++    const ceilEnd = i - MIN_BARS_SINCE_HIGH;
++    if (ceilEnd <= start) continue;
++
+     let high = -Infinity;
+     let highIdx = start;
+-    let low = Infinity;
+-    let lowIdx = start;
+-    for (let k = start; k <= i; k++) {
++    for (let k = start; k <= ceilEnd; k++) {
+       if (s.h[k] > high) {
+         high = s.h[k];
+         highIdx = k;
+       }
++    }
++    // The floor spans the whole window: a shakeout on the most recent bars is
++    // part of the base even though it cannot set the ceiling.
++    let low = Infinity;
++    let lowIdx = start;
++    for (let k = start; k <= i; k++) {
+       if (s.l[k] < low) {
+         low = s.l[k];
+         lowIdx = k;
+@@ -115,12 +163,12 @@ export function findBase(s, ind, i, { minLen = 10, maxLen = 130 } = {}) {
+     const depthPct = ((high - low) / high) * 100;
+     if (depthPct > 45) continue;                       // that is a downtrend, not a base
+     const barsSinceHigh = i - highIdx;
+-    if (barsSinceHigh < 2) continue;                   // the high is today: nothing has formed
+     if (barsSinceHigh > len * 0.9) continue;           // ceiling set at the very start and never revisited
+ 
+-    // Price must currently be under the ceiling but not collapsed.
++    // Price may be under the ceiling, or through it by a sane amount. A
++    // breakout is a state of this base, not the end of it. Collapsed still is.
+     const fromHighPct = ((s.c[i] - high) / high) * 100;
+-    if (fromHighPct > 1) continue;
++    if (fromHighPct > maxAbovePct) continue;
+     if (fromHighPct < -35) continue;
+ 
+     const tight = tightness(s, ind, i, Math.min(10, len));
+@@ -244,13 +292,24 @@ export function lowestLow(s, a, b) {
+  * The structural low is the right reference — that is the price which says the
+  * setup failed — but taken literally it produces absurd risk on volatile names:
+  * an earlier version placed the stop at whichever of the swing low and an ATR
+- * buffer was LOWER, which pinned nearly every high-ADR setup at the 12% risk
+- * cap and threw away most of the reward-to-risk.
++ * buffer was LOWER, which threw away most of the reward-to-risk.
+  *
+  * So the structural low is used, then bounded in ATR terms: never tighter than
+  * 1.0 ATR below the pivot (noise would take it out), never wider than 2.6 ATR
+  * (past that the position is too small to matter and the R is meaningless).
+- * A hard 12% floor stays as a backstop for pathological cases.
++ *
++ * There used to be a hard floor at 12% risk on top of that, described as a
++ * backstop for pathological cases. It was not one. It bound on 43% of high
++ * tight flags and 44% of episodic pivots — exactly the volatile patterns whose
++ * stops are genuinely wide — and for those the price shown as the stop was not
++ * the flag low, not 2.6 ATR, but a line drawn 12% under the pivot with no
++ * meaning at all. Sizing on it would have put on a bigger position than the
++ * chart justified. It also silently disabled the maxRiskPct filter, whose
++ * default is exactly 12: nothing could exceed the cap, so the control did
++ * nothing.
++ *
++ * Now the stop is where it is, the risk figure is true, and a setup that needs
++ * more room than the user allows is rejected by that filter on its merits.
+  */
+ export function stopFor(s, ind, i, pivot, swingLow) {
+   const atr = ind.atr14[i] > 0 ? ind.atr14[i] : s.c[i] * 0.02;
+@@ -259,8 +318,11 @@ export function stopFor(s, ind, i, pivot, swingLow) {
+   const widest = pivot - atr * 2.6;
+   const tightest = pivot - atr * 1.0;
+ 
+-  const bounded = Math.min(Math.max(structural, widest), tightest);
+-  return Math.max(bounded, pivot * 0.88);
++  const stop = Math.min(Math.max(structural, widest), tightest);
++  // At or below zero means ATR has blown out past the price itself. Keep it a
++  // positive level so risk stays a finite percentage, and let maxRiskPct throw
++  // the setup out rather than have a nonsensical price reach the screen.
++  return stop > 0 ? stop : pivot * 0.5;
+ }
+ 
+ /** Assemble a Setup object with the derived fields filled in. */
+diff --git a/core/patterns/detectors.js b/core/patterns/detectors.js
+index c6dfaa7..1ab66fb 100644
+--- a/core/patterns/detectors.js
++++ b/core/patterns/detectors.js
+@@ -13,6 +13,7 @@
+ import { ramp, clamp } from '../util.js';
+ import {
+   STATE,
++  MIN_BARS_SINCE_HIGH,
+   findBase,
+   contractions,
+   isContracting,
+@@ -154,13 +155,18 @@ export function detectCupHandle(s, ind, i) {
+   if (posInBase < 0.2 || posInBase > 0.8) return null;
+   if (lowIdx <= highIdx) return null;                     // low must come after the left rim
+ 
+-  // Right side must have recovered most of the cup.
+-  const rightHigh = highestHigh(s, lowIdx, i);
++  // Right side must have recovered most of the cup. The rim is measured up to
++  // a couple of bars back for the same reason as the flag above: taken to i, it
++  // became today's high on the breakout bar, the handle collapsed to zero
++  // length and the setup vanished exactly when it fired.
++  const rimEnd = i - MIN_BARS_SINCE_HIGH;
++  if (rimEnd <= lowIdx) return null;
++  const rightHigh = highestHigh(s, lowIdx, rimEnd);
+   const recovery = (rightHigh - low) / Math.max(1e-9, high - low);
+   if (recovery < 0.62) return null;
+ 
+   // Handle: the pullback from the right rim, in the upper half of the cup.
+-  const rightHighIdx = findIdxOfHigh(s, lowIdx, i, rightHigh);
++  const rightHighIdx = findIdxOfHigh(s, lowIdx, rimEnd, rightHigh);
+   const handleLen = i - rightHighIdx;
+   if (handleLen < 3 || handleLen > 30) return null;
+   const handleLow = lowestLow(s, rightHighIdx, i);
+@@ -245,8 +251,17 @@ export function detectHighTightFlag(s, ind, i) {
+   if (bestRun < 70 || poleStart < 0) return null;
+ 
+   // Flag: short, shallow pause off the high.
+-  const hi = highestHigh(s, poleStart, i);
+-  const hiIdx = findIdxOfHigh(s, poleStart, i, hi);
++  //
++  // The pole high is measured up to a couple of bars back. Running the window
++  // to i meant that on the day price cleared the flag, `hi` became today's own
++  // high, `flagLen` collapsed to 0 and the detector returned null — so a high
++  // tight flag could be watched all the way up to its breakout and then
++  // disappeared on the one bar that mattered. 2 TRIGGERED signals out of 1,605
++  // setups, before this.
++  const flagEnd = i - MIN_BARS_SINCE_HIGH;
++  if (flagEnd <= poleStart) return null;
++  const hi = highestHigh(s, poleStart, flagEnd);
++  const hiIdx = findIdxOfHigh(s, poleStart, flagEnd, hi);
+   const flagLen = i - hiIdx;
+   if (flagLen < 3 || flagLen > 28) return null;
+ 
+@@ -316,8 +331,11 @@ export function detectEpisodicPivot(s, ind, i) {
+   const gapVol = ind.volRatio[gapIdx];
+   const barsSince = i - gapIdx;
+ 
+-  // Trigger: the high of the gap day (or the highest high since it).
+-  const pivot = highestHigh(s, gapIdx, i);
++  // Trigger: the high of the gap day, or the highest high since it — measured
++  // up to a couple of bars back. Running the window to i made the pivot equal
++  // today's high on every new high, so the setup reported itself as breaking
++  // out for free.
++  const pivot = highestHigh(s, gapIdx, Math.max(gapIdx, i - MIN_BARS_SINCE_HIGH + 1));
+   // Never let the stock give back the gap — the gap-day low is the line.
+   const swingLow = Math.max(lowestLow(s, gapIdx, i), s.l[gapIdx]);
+   const stop = stopFor(s, ind, i, pivot, swingLow);
+@@ -507,7 +525,9 @@ export function detectInsideCoil(s, ind, i) {
+   const tight = tightness(s, ind, i, Math.max(3, coil));
+   if (!(tight < 0.85)) return null;
+ 
+-  const pivot = highestHigh(s, i - coil, i);
++  // The coil's ceiling is set by the bars that built it, not by the bar being
++  // classified — the inside-bar rule already means today sits under it.
++  const pivot = highestHigh(s, i - coil, Math.max(i - coil, i - MIN_BARS_SINCE_HIGH + 1));
+   const swingLow = lowestLow(s, i - coil - 2, i);
+   const stop = stopFor(s, ind, i, pivot, swingLow);
+ 
+diff --git a/core/scanner.js b/core/scanner.js
+index 6152379..19f45da 100644
+--- a/core/scanner.js
++++ b/core/scanner.js
+@@ -18,6 +18,7 @@ import { describeRegime } from './regime.js';
+ import { getSettings } from './config.js';
+ import { round, epochDayToISO } from './util.js';
+ import { cachedUniverse } from './universe.js';
++import { ADJ, ADJ_LABEL, findAdjustmentBreaks } from './store.js';
+ 
+ /**
+  * @param {object} opts
+@@ -33,6 +34,12 @@ import { cachedUniverse } from './universe.js';
+  * @param {number}  [opts.maxRiskPct]
+  * @param {string}  [opts.exchange]    'all' | 'nasdaq' | 'nyse' | 'amex'
+  */
++/**
++ * Ceiling on the displayed reward-to-risk. Beyond this the ratio is reporting a
++ * stop too tight to survive, not a target worth reaching.
++ */
++const MAX_DISPLAYED_RR = 20;
++
+ /** Breaking out first, then imminent, then building. */
+ const STATE_ORDER = { TRIGGERED: 0, IMMINENT: 1, FORMING: 2, EXTENDED: 3 };
+ const stateRank = (s) => STATE_ORDER[s] ?? 9;
+@@ -81,7 +88,10 @@ export function runScan(opts = {}) {
+   const maxRisk = cfg.maxRiskPct > 0 ? cfg.maxRiskPct : Infinity;
+ 
+   const rows = [];
+-  const counts = { examined: 0, withSetup: 0, filtered: 0, stale: 0, unmeasured: 0 };
++  const counts = {
++    examined: 0, withSetup: 0, filtered: 0, stale: 0, unmeasured: 0,
++    unknownBasis: 0, adjSuspect: 0,
++  };
+   const byState = {};
+   const byType = {};
+   // Per-row bar dates, so the header can report what the scan actually saw
+@@ -125,7 +135,7 @@ export function runScan(opts = {}) {
+       if (!wantStates.has(setup.state)) continue;
+       if (setup.riskPct > maxRisk) continue;
+ 
+-      const scored = scoreSetup({ s, ind, i, setup, rsRank, regimeScore, minRs: minRS });
++      const scored = scoreSetup({ s, ind, i, setup, rsRank, regimeScore });
+       if (cfg.requireTrendTemplate && !scored.features.trendTemplatePass) continue;
+ 
+       // Shape matches a backtest trade row so the evidence model can grade a
+@@ -145,9 +155,6 @@ export function runScan(opts = {}) {
+       const stats = starStats(stars, setup.type);
+       const rr = estimateRR(setup, ind, i);
+ 
+-      if (stars == null) counts.unmeasured++;
+-      rowDays.set(s.t[i], (rowDays.get(s.t[i]) ?? 0) + 1);
+-
+       rows.push({
+         symbol,
+         name: nameOf.get(symbol) ?? symbol,
+@@ -186,8 +193,6 @@ export function runScan(opts = {}) {
+         histTrades: stats?.trades ?? null,
+       });
+ 
+-      byState[setup.state] = (byState[setup.state] ?? 0) + 1;
+-      byType[setup.type] = (byType[setup.type] ?? 0) + 1;
+     }
+   }
+ 
+@@ -221,6 +226,41 @@ export function runScan(opts = {}) {
+   rows.length = 0;
+   rows.push(...deduped);
+ 
++  // What each surviving row's prices actually are.
++  //
++  // A setup is a claim about a shape, and the shape is only as good as the
++  // adjustment behind it. The store already records whether a series is
++  // unadjusted, split-adjusted or split-and-dividend-adjusted, and it can spot
++  // a series the provider adjusted inconsistently with itself — a stale split
++  // factor leaves a 2:1 step on ordinary volume, which is a textbook breakout
++  // that never happened. None of that reached the scanner. Measured on the
++  // live store: 47 of 211 rows sat on series of unknown basis, the number one
++  // row among them, and a symbol the validator flags as broken was rated four
++  // stars. The scan knew nothing and said nothing.
++  //
++  // Checking only the symbols that produced rows keeps this at a couple of
++  // hundred passes rather than the whole store.
++  for (const r of rows) {
++    const s = data.series.get(r.symbol);
++    r.adjMode = s?.adjMode ?? ADJ.UNKNOWN;
++    r.adjBasis = ADJ_LABEL[r.adjMode] ?? 'unknown';
++    r.adjSuspect = s ? findAdjustmentBreaks(s).length > 0 : false;
++    if (r.adjMode === ADJ.UNKNOWN) counts.unknownBasis = (counts.unknownBasis ?? 0) + 1;
++    if (r.adjSuspect) counts.adjSuspect = (counts.adjSuspect ?? 0) + 1;
++  }
++
++  // Everything that describes the result set is counted here, on the rows that
++  // are actually returned. Counting inside the detector loop meant the state
++  // and setup tallies were pre-dedupe while the table was post-dedupe: a scan
++  // showing 211 rows reported 282 across its chips, and the two never added up.
++  for (const r of rows) {
++    byState[r.state] = (byState[r.state] ?? 0) + 1;
++    byType[r.setup] = (byType[r.setup] ?? 0) + 1;
++    if (r.stars == null) counts.unmeasured++;
++    const d = day - r.barLagDays;
++    rowDays.set(d, (rowDays.get(d) ?? 0) + 1);
++  }
++
+   // Rank: breaking out now first, then imminent, then forming; stars and score
+   // break ties within each state.
+   const stateOrder = STATE_ORDER;
+@@ -289,7 +329,13 @@ function estimateRR(setup, ind, i) {
+   const depth = setup.features.baseDepthPct ?? setup.features.flagDepthPct ?? setup.features.handleDepthPct ?? 12;
+   const measured = setup.pivot * (1 + Math.max(depth, 8) / 100);
+   const adrTarget = setup.pivot * (1 + (ind.adr20[i] || 4) * 0.08);
+-  return round((Math.max(measured, adrTarget) - setup.pivot) / risk, 2);
++  const rr = (Math.max(measured, adrTarget) - setup.pivot) / risk;
++  // Capped, because past this point the number stops describing the trade. A
++  // ratio of 110:1 — which the inside coil was reporting — never means the
++  // target is far away, it means the stop is a fraction of a percent below the
++  // entry and will be taken out by the spread. Showing it as the best
++  // reward-to-risk on the screen inverts the ranking.
++  return round(Math.min(rr, MAX_DISPLAYED_RR), 2);
+ }
+ 
+ /**
+diff --git a/core/scoring.js b/core/scoring.js
+index baa0dc8..961109f 100644
+--- a/core/scoring.js
++++ b/core/scoring.js
+@@ -59,10 +59,10 @@ export function activeWeights() {
+  * @param {number} ctx.regimeScore 0-100
+  * @returns {{total:number, parts:object, features:object}}
+  */
+-export function scoreSetup({ s, ind, i, setup, rsRank = 50, regimeScore = 50, weights = null, minRs }) {
++export function scoreSetup({ s, ind, i, setup, rsRank = 50, regimeScore = 50, weights = null }) {
+   const c = s.c[i];
+   const adr = ind.adr20[i];
+-  const tt = trendTemplate(s, ind, i, rsRank, minRs);
++  const tt = trendTemplate(s, ind, i);
+ 
+   // 1. Pattern quality, straight from the detector.
+   const pattern = setup.quality;
+@@ -160,7 +160,6 @@ export function scoreSetup({ s, ind, i, setup, rsRank = 50, regimeScore = 50, we
+     rsLineNewHigh: Boolean(rsLineNewHigh),
+     trendTemplateCount: tt.count,
+     trendTemplateSize: TREND_TEMPLATE_SIZE,
+-    trendTemplateMinRs: tt.minRs,
+     trendTemplatePass: tt.pass,
+     trendTemplateFlags: tt.flags,
+     adr: round(adr, 2),
+@@ -193,27 +192,35 @@ export function scoreSetup({ s, ind, i, setup, rsRank = 50, regimeScore = 50, we
+ /**
+  * The star scale. Works out of the box; nothing has to be calibrated first.
+  *
+- * These are not round numbers somebody liked. They are where the composite
+- * score actually falls: measured across 18,000 historical signals and 1,000
+- * live ones, they put roughly a fifth of setups in each band —
+- * 17 / 21 / 23 / 20 / 18 on a real scan.
++ * Measured on the population the table actually shows — after the shipped
++ * filters and after one-row-per-symbol — pooled over 40 sessions of the stored
++ * history: 7,481 rows, quintiles at 56.1 / 59.4 / 62.7 / 66.6, which put a
++ * fifth of rows in each band.
+  *
+- * The previous values, [42, 54, 65, 76], were never checked against the
+- * distribution they were cutting. Five stars needed a score of 76, which 0.1%
+- * of signals reach, and four needed 65, which 5.6% reach: the scale had no top
+- * half and the scanner looked like it had stopped finding good setups.
++ * Getting that population right is the whole difficulty, and two earlier sets
++ * of cuts got it wrong in opposite directions.
+  *
+- * What a star means here is a ranking — where a setup sits among everything
+- * the scanner looks at — and that is a fixed scale on purpose. Five stars means
+- * the same thing every day, so a strong market genuinely produces more of them
+- * and a weak one fewer. A scale re-cut from each day's crop would hide exactly
+- * that.
++ * [42, 54, 65, 76] was never checked against any distribution. Five stars
++ * needed 76, which 0.1% of signals reach; the scale had no top half and the
++ * scanner looked like it had stopped finding good setups.
++ *
++ * [42, 52, 57, 63] was measured, but on every setup the detectors emit rather
++ * than on the ones that survive to the screen. The default filters — ADR >= 2,
++ * $2M a day, price >= 3, risk <= 12% — remove the low-scoring end wholesale, so
++ * the visible population never scores below 52. One and two stars were
++ * unreachable by construction and 58% of a typical scan came out at five.
++ *
++ * A star is a ranking: where a setup sits among everything that reaches the
++ * table. The scale is fixed on purpose, so five stars means the same thing
++ * every day and a strong market genuinely produces more of them than a weak
++ * one. Loosening the filters lets weaker rows in, and they correctly rate one
++ * and two stars — the scale does not move under them.
+  *
+  * If a backtest ever produces bands that separate outcomes out of sample, those
+- * take over and the stars gain a measured expectancy on top of the ranking. That
+- * is a bonus, not a prerequisite.
++ * take over and the stars gain a measured expectancy on top of the ranking.
++ * That is a bonus, not a prerequisite.
+  */
+-export const DEFAULT_STAR_CUTS = [42, 52, 57, 63];
++export const DEFAULT_STAR_CUTS = [56, 59.5, 63, 66.5];
+ 
+ let _cal = null;
+ let _calLoadedAt = 0;
+@@ -264,7 +271,16 @@ export function starsFor(score, setupType = null, row = null, calibration = unde
+   // left behind by a previous calibration of the same data.
+   const cal = calibration === undefined ? loadCalibration() : calibration;
+ 
+-  if (cal?.model?.adopt && row) {
++  // A model in a version-2 file was fitted by the pre-fix calibrator, whose
++  // damping was chosen by an objective that turned out to be mathematically
++  // constant in it, and whose bands were cut and reported on the same trades.
++  // Those files still say `model.adopt: true`. `usable` below already refuses
++  // version 2 for exactly this reason; the model needs the same guard. Without
++  // it a stale file keeps rating live setups — and since it was fitted before
++  // TRIGGERED was simulated at all, every breakout row comes back unrated.
++  const modelUsable = Boolean(cal?.model?.adopt) && (cal?.version ?? 0) >= 3;
++
++  if (modelUsable && row) {
+     // A row the model has no observation for is not a low rating — it is not a
+     // rating at all. Pocket Pivot produced zero backtested trades, and the old
+     // code turned that silence into "+0.118R modelled, 4 stars" because a
+diff --git a/pages/index.js b/pages/index.js
+index e34404d..7f30fd0 100644
+--- a/pages/index.js
++++ b/pages/index.js
+@@ -10,7 +10,9 @@
+ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+ import Shell from '../components/Shell';
+ import SymbolPanel from '../components/SymbolPanel';
+-import { Stars, StatePill, SetupPill, RegimePill, Progress, Empty } from '../components/bits';
++import {
++  Stars, StatePill, SetupPill, RegimePill, Progress, Empty, TrendCount, DataFlags,
++} from '../components/bits';
+ import { api, fmt, useBridge, onProgress, SETUP_LABEL } from '../ui/api';
+ import {
+   NumField,
+@@ -33,6 +35,7 @@ const COLUMNS = [
+   { key: 'setup', label: 'Setup', left: true, sort: false },
+   { key: 'state', label: 'State', left: true, sort: false },
+   { key: 'stars', label: 'Rating' },
++  { key: 'trendTemplate', label: 'Trend' },
+   { key: 'price', label: 'Price' },
+   { key: 'changePct', label: 'Chg' },
+   { key: 'pivot', label: 'Trigger' },
+@@ -234,6 +237,30 @@ export default function ScannerPage() {
+                 </span>
+               </div>
+ 
++              {result.error && (
++                <div className="banner err">
++                  {result.message} Nothing below is a result — the scan could not read the store, which is not
++                  the same as the store being empty. If a sync is running, wait for it to finish and scan again.
++                </div>
++              )}
++
++              {result.counts.adjSuspect > 0 && (
++                <div className="banner err">
++                  {result.counts.adjSuspect === 1 ? 'One row sits' : `${result.counts.adjSuspect} rows sit`} on a
++                  price series the store believes the provider adjusted inconsistently with itself — a stale split
++                  factor leaves a step that reads as a textbook breakout and never happened. Re-sync those symbols
++                  from the <b>Data</b> screen before acting on them.
++                </div>
++              )}
++
++              {result.counts.unknownBasis > 0 && (
++                <div className="banner warn">
++                  {result.counts.unknownBasis} of {rows.length} rows come from series whose adjustment basis was
++                  never recorded, so it is not known whether their history is split- and dividend-adjusted. The
++                  shapes are only as good as that. Re-syncing rewrites them with the basis stamped in.
++                </div>
++              )}
++
+               {result.mixedDates && (
+                 <div className="banner warn">
+                   Rows come from more than one session:{' '}
+@@ -264,10 +291,14 @@ export default function ScannerPage() {
+               )}
+ 
+               {rows.length === 0 ? (
+-                <Empty title="Nothing matched">
+-                  No setup passed these filters. Loosen the rating floor, add setup types, or include the{' '}
+-                  <b>Building</b> state to see patterns that are still forming.
+-                </Empty>
++                result.error ? (
++                  <Empty title="The scan could not run">{result.message}</Empty>
++                ) : (
++                  <Empty title="Nothing matched">
++                    No setup passed these filters. Loosen the rating floor, add setup types, or include the{' '}
++                    <b>Building</b> state to see patterns that are still forming.
++                  </Empty>
++                )
+               ) : (
+                 <div className="tablecard card">
+                   <div className="scroll">
+@@ -311,10 +342,11 @@ export default function ScannerPage() {
+                           <tr key={`${r.symbol}-${r.setup}-${i}`} onClick={() => setSelected(r)}>
+                             <td className="left">
+                               <span className="sym">{r.symbol}</span>
++                              <DataFlags row={r} />
+                               <span className="co">{r.name}</span>
+                             </td>
+                             <td className="left">
+-                              <SetupPill setup={r.setup} />
++                              <SetupPill setup={r.setup} also={r.alsoSetups} />
+                             </td>
+                             <td className="left">
+                               <StatePill state={r.state} />
+@@ -322,6 +354,9 @@ export default function ScannerPage() {
+                             <td>
+                               <Stars n={r.stars} source={r.starSource} expectedR={r.expectedR} />
+                             </td>
++                            <td>
++                              <TrendCount row={r} />
++                            </td>
+                             <td className="mono">{fmt.money(r.price)}</td>
+                             <td className={`mono ${r.changePct > 0 ? 'pos' : r.changePct < 0 ? 'neg' : ''}`}>
+                               {fmt.pct(r.changePct)}
+@@ -634,7 +669,7 @@ function Toggle({ label, checked, onChange, hint }) {
+         aria-checked={checked}
+       >
+         <span className="knob" />
+-        <span className="txt">{checked ? 'All 9' : 'Off'}</span>
++        <span className="txt">{checked ? 'All 8' : 'Off'}</span>
+       </button>
+       <style jsx>{`
+         .f {
+@@ -706,17 +741,20 @@ function Toggle({ label, checked, onChange, hint }) {
+ 
+ function exportCSV(rows) {
+   const head = [
+-    'Symbol', 'Name', 'Setup', 'State', 'Stars', 'Score', 'Price', 'Chg%', 'Trigger', 'ToTrigger%',
+-    'Stop', 'Risk%', 'RR', 'Target3R', 'RS', 'ADR%', 'DollarVol', 'VsHigh%', 'Notes',
++    'Symbol', 'Name', 'Setup', 'AlsoSetups', 'State', 'Stars', 'Score', 'Trend', 'Price', 'Chg%',
++    'Trigger', 'ToTrigger%', 'Stop', 'Risk%', 'RR', 'Target3R', 'RS', 'ADR%', 'DollarVol', 'VsHigh%',
++    'PriceBasis', 'BarLagDays', 'Notes',
+   ];
+   const body = rows.map((r) =>
+     [
+       r.symbol,
+       `"${(r.name ?? '').replace(/"/g, '""')}"`,
+       r.setup,
++      `"${(r.alsoSetups ?? []).join('; ')}"`,
+       r.state,
+       r.stars,
+       r.score,
++      `${r.trendTemplate}/${r.features?.trendTemplateSize ?? 8}`,
+       r.price,
+       r.changePct,
+       r.pivot,
+@@ -729,6 +767,8 @@ function exportCSV(rows) {
+       r.adr,
+       Math.round(r.dollarVol),
+       r.distHighPct,
++      r.adjSuspect ? 'SUSPECT' : (r.adjBasis ?? ''),
++      r.barLagDays ?? 0,
+       `"${(r.notes ?? []).join('; ').replace(/"/g, '""')}"`,
+     ].join(','),
+   );
+diff --git a/test/indicators.test.js b/test/indicators.test.js
+index fd9b51b..ba93557 100644
+--- a/test/indicators.test.js
++++ b/test/indicators.test.js
+@@ -112,25 +112,40 @@ test('computeIndicators produces a full bundle and trendTemplate passes on a cle
+   assert.ok(ind.ma200Slope[n - 1] > 0);
+   assert.ok(ind.distHigh[n - 1] > -5, 'price should sit near its high');
+ 
+-  // The template is nine conditions, and the ninth is relative strength. A
+-  // clean uptrend with no RS rank supplied is a stock in an uptrend that may
+-  // still be lagging the index, which is exactly what the screen exists to
+-  // exclude — so it scores 8 of 9, not 8 of 8.
+-  const withoutRs = trendTemplate(s, ind, n - 1);
+-  assert.equal(withoutRs.count, 8, 'the eight price and moving-average conditions hold');
+-  assert.equal(withoutRs.pass, false, 'but the template is not passed without relative strength');
+-  assert.equal(withoutRs.flags.rsRank70, false);
++  // Eight conditions, all of them a property of this chart alone.
++  const tt = trendTemplate(s, ind, n - 1);
++  assert.equal(tt.count, 8, 'the eight price and moving-average conditions hold');
++  assert.equal(tt.size, 8);
++  assert.equal(tt.pass, true, `trend template should pass, got ${tt.count}/8`);
++});
++
++test('the template does not answer the relative-strength question', () => {
++  // Minervini's ninth condition is a comparison against every other name in the
++  // universe, and the scanner has a Min RS control for it. Counting it here as
++  // well made the two disagree: the template took the Min RS value when one was
++  // set but fell back to 70 when it was zero, so a scan with Min RS explicitly
++  // at 0 and the template on still demanded RS 70 — against a control the user
++  // had just turned off. The template must be a pure function of the chart.
++  const n = 400;
++  const rows = Array.from({ length: n }, (_, i) => {
++    const base = 20 * Math.exp(i * 0.005);
++    return { t: 20000 + i, o: base * 0.995, h: base * 1.02, l: base * 0.98, c: base, v: 1e6, ac: base };
++  });
++  const s = seriesFromRows('UP', rows);
++  const ind = computeIndicators(s, Float64Array.from(Array.from({ length: n }, () => 100)));
+ 
+-  const leader = trendTemplate(s, ind, n - 1, 88);
+-  assert.equal(leader.count, 9);
+-  assert.equal(leader.pass, true, `trend template should pass, got ${leader.count}/9`);
++  const plain = trendTemplate(s, ind, n - 1);
++  assert.ok(!('rsRank70' in plain.flags), 'relative strength is not one of the flags');
+ 
+-  const laggard = trendTemplate(s, ind, n - 1, 42);
+-  assert.equal(laggard.pass, false, 'RS 42 is not a market leader');
+-  assert.equal(laggard.count, 8);
++  // Extra arguments are ignored; there is no RS input to influence the result.
++  for (const extra of [0, 42, 88, 99, null, undefined]) {
++    const out = trendTemplate(s, ind, n - 1, extra, extra);
++    assert.equal(out.count, plain.count, `count changed when passed ${extra}`);
++    assert.equal(out.pass, plain.pass, `pass changed when passed ${extra}`);
++  }
+ });
+ 
+-test('the trend template names all nine of Minervini conditions', () => {
++test('the trend template names all eight of its conditions', () => {
+   const n = 400;
+   const rows = Array.from({ length: n }, (_, i) => {
+     const base = 20 * Math.exp(i * 0.005);
+@@ -138,16 +153,16 @@ test('the trend template names all nine of Minervini conditions', () => {
+   });
+   const s = seriesFromRows('UP', rows);
+   const ind = computeIndicators(s, Float64Array.from(Array.from({ length: n }, () => 100)));
+-  const tt = trendTemplate(s, ind, n - 1, 90);
++  const tt = trendTemplate(s, ind, n - 1);
+ 
+   assert.deepEqual(Object.keys(tt.flags), [
+     'aboveMA150', 'aboveMA200', 'ma150AboveMA200', 'ma200Rising',
+-    'ma50AboveBoth', 'aboveMA50', 'above52wLowBy30', 'within25OfHigh', 'rsRank70',
++    'ma50AboveBoth', 'aboveMA50', 'above52wLowBy30', 'within25OfHigh',
+   ]);
+-  assert.equal(tt.size, 9);
++  assert.equal(tt.size, 8);
+ });
+ 
+-test('a stock below its 200-day fails the template however strong its RS', () => {
++test('a stock below its 200-day fails the template', () => {
+   const n = 400;
+   // Rises for a year, then rolls over hard.
+   const rows = Array.from({ length: n }, (_, i) => {
+@@ -156,10 +171,9 @@ test('a stock below its 200-day fails the template however strong its RS', () =>
+   });
+   const s = seriesFromRows('DOWN', rows);
+   const ind = computeIndicators(s, Float64Array.from(Array.from({ length: n }, () => 100)));
+-  const tt = trendTemplate(s, ind, n - 1, 99);
++  const tt = trendTemplate(s, ind, n - 1);
+   assert.equal(tt.pass, false);
+   assert.equal(tt.flags.aboveMA200, false, 'price is under the 200-day');
+-  assert.equal(tt.flags.rsRank70, true, 'and RS alone cannot rescue it');
+ });
+ 
+ test('indicators never read a future bar', () => {
+diff --git a/test/patterns.test.js b/test/patterns.test.js
+new file mode 100644
+index 0000000..3cd3ee8
+--- /dev/null
++++ b/test/patterns.test.js
+@@ -0,0 +1,231 @@
++/**
++ * State classification and base geometry.
++ *
++ * These cover the defect that made "Breaking out now" meaningless: four
++ * detectors derived their pivot from the bar being classified, and
++ * `classifyState` asked whether that bar's high had reached it — a question
++ * that could only be answered yes. On a live scan, 153 of 153 TRIGGERED rows
++ * had a pivot equal to that day's high and not one had closed above its own
++ * trigger. Meanwhile the four detectors that used a genuine prior high could
++ * never trigger at all, because `findBase` disqualified a window the moment
++ * price closed above its ceiling — so the setup vanished on the bar it fired.
++ *
++ * The invariant at the bottom of this file is the one that matters: a setup is
++ * TRIGGERED only when the bar closed through a level the market had already
++ * established.
++ */
++
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { seriesFromRows } from '../core/store.js';
++import { computeIndicators } from '../core/indicators.js';
++import { classifyState, findBase, STATE, MIN_BARS_SINCE_HIGH } from '../core/patterns/common.js';
++import { detectAll } from '../core/patterns/detectors.js';
++
++/** Build a Series from OHLC quadruples starting at an arbitrary epoch day. */
++function makeSeries(bars, symbol = 'TEST') {
++  return seriesFromRows(
++    symbol,
++    bars.map((b, i) => ({
++      t: 20000 + i,
++      o: b.o ?? b.c,
++      h: b.h,
++      l: b.l,
++      c: b.c,
++      v: b.v ?? 1_000_000,
++      ac: b.c,
++    })),
++  );
++}
++
++/** A bar whose range is a fixed fraction either side of the close. */
++const bar = (c, spread = 0.01, v = 1_000_000) => ({
++  o: c,
++  h: c * (1 + spread),
++  l: c * (1 - spread),
++  c,
++  v,
++});
++
++const withInd = (bars) => {
++  const s = makeSeries(bars);
++  return { s, ind: computeIndicators(s) };
++};
++
++// ─────────────────────────────────────────────────────────────────────────────
++// classifyState
++// ─────────────────────────────────────────────────────────────────────────────
++
++test('a bar that closes through the pivot is TRIGGERED', () => {
++  const bars = Array.from({ length: 60 }, () => bar(100));
++  bars[59] = { o: 100, h: 106, l: 99, c: 105, v: 2_000_000 };
++  const { s, ind } = withInd(bars);
++  assert.equal(classifyState(s, ind, 59, 102), STATE.TRIGGERED);
++});
++
++test('a bar that touches the pivot and closes below it is NOT triggered', () => {
++  // The whole point: price poked the ceiling and was sold back under it. That
++  // is a failed breakout, and it used to be reported as "breaking out now"
++  // because the high alone was enough.
++  const bars = Array.from({ length: 60 }, () => bar(100));
++  bars[59] = { o: 100, h: 106, l: 99, c: 101, v: 2_000_000 };
++  const { s, ind } = withInd(bars);
++  // The high reached well past both pivots; only the close decides.
++  assert.notEqual(classifyState(s, ind, 59, 102), STATE.TRIGGERED);
++  assert.equal(classifyState(s, ind, 59, 102), STATE.IMMINENT); // still on the watchlist
++  assert.equal(classifyState(s, ind, 59, 105), STATE.FORMING);  // too far to be imminent
++});
++
++test('a pivot at or above the bar high can never be TRIGGERED', () => {
++  // This is the tautology guard. `max(h[i], h[i-1])` and `min(pivot, h[i])`
++  // are both <= h[i] by construction, so any rule that could call them broken
++  // is circular. Sweep every close position within the bar.
++  const bars = Array.from({ length: 60 }, () => bar(100));
++  for (let k = 0; k <= 20; k++) {
++    const c = 99 + (k / 20) * 2; // 99 .. 101, always <= the 101 high
++    bars[59] = { o: 100, h: 101, l: 99, c, v: 2_000_000 };
++    const { s, ind } = withInd(bars);
++    for (const pivot of [101, 101.5, 120]) {
++      assert.notEqual(
++        classifyState(s, ind, 59, pivot),
++        STATE.TRIGGERED,
++        `close ${c} against pivot ${pivot} must not be a break`,
++      );
++    }
++  }
++});
++
++test('a close far beyond the pivot is EXTENDED, not TRIGGERED', () => {
++  const bars = Array.from({ length: 60 }, () => bar(100, 0.005));
++  bars[59] = { o: 100, h: 140, l: 100, c: 138, v: 5_000_000 };
++  const { s, ind } = withInd(bars);
++  assert.equal(classifyState(s, ind, 59, 101), STATE.EXTENDED);
++});
++
++// ─────────────────────────────────────────────────────────────────────────────
++// findBase
++// ─────────────────────────────────────────────────────────────────────────────
++
++/** A rise, then a flat range, then whatever `tail` adds. */
++function basedSeries(tail = []) {
++  const bars = [];
++  for (let i = 0; i < 120; i++) bars.push(bar(50 + (i / 119) * 20, 0.008)); // 50 -> 70
++  for (let i = 0; i < 60; i++) bars.push(bar(67 + (i % 5) * 0.4, 0.008)); // 67 .. 68.6
++  bars.push(...tail);
++  return bars;
++}
++
++test('the base ceiling is never set by the last bars', () => {
++  // A spike on the final bar must not become the ceiling; if it could, the
++  // pivot would be today's own high and every breakout test would be circular.
++  const bars = basedSeries([{ o: 68, h: 90, l: 68, c: 69, v: 3_000_000 }]);
++  const { s, ind } = withInd(bars);
++  const i = s.n - 1;
++  const base = findBase(s, ind, i, { minLen: 20, maxLen: 90 });
++  assert.ok(base, 'a base should still be found');
++  assert.ok(base.high < 90, `ceiling ${base.high} must ignore the final spike`);
++  assert.ok(
++    i - base.highIdx >= MIN_BARS_SINCE_HIGH,
++    `ceiling must be at least ${MIN_BARS_SINCE_HIGH} bars old, was ${i - base.highIdx}`,
++  );
++});
++
++test('a base survives price closing above its ceiling', () => {
++  // Before the fix, `fromHighPct > 1` threw the window away, so the base — and
++  // with it the whole setup — disappeared on the bar that broke out.
++  const bars = basedSeries([
++    { o: 68.6, h: 71.5, l: 68.5, c: 71.2, v: 4_000_000 },
++    { o: 71.2, h: 72.5, l: 71, c: 72.2, v: 3_000_000 },
++  ]);
++  const { s, ind } = withInd(bars);
++  const base = findBase(s, ind, s.n - 1, { minLen: 20, maxLen: 90 });
++  assert.ok(base, 'the base must still be found after the breakout');
++  assert.ok(base.fromHighPct > 0, 'price should read as above the ceiling');
++  assert.equal(classifyState(s, ind, s.n - 1, base.high), STATE.TRIGGERED);
++});
++
++test('a base does not survive price running absurdly far above it', () => {
++  const bars = basedSeries([
++    { o: 68.6, h: 130, l: 68.5, c: 128, v: 9_000_000 },
++    { o: 128, h: 132, l: 127, c: 131, v: 9_000_000 },
++  ]);
++  const { s, ind } = withInd(bars);
++  assert.equal(findBase(s, ind, s.n - 1, { minLen: 20, maxLen: 90 }), null);
++});
++
++// ─────────────────────────────────────────────────────────────────────────────
++// The invariant, across every detector
++// ─────────────────────────────────────────────────────────────────────────────
++
++/** Deterministic LCG, so a failure is reproducible from the seed alone. */
++function rng(seed) {
++  let x = seed >>> 0;
++  return () => {
++    x = (x * 1664525 + 1013904223) >>> 0;
++    return x / 4294967296;
++  };
++}
++
++/** A trending random walk, which is where the detectors actually fire. */
++function walk(seed, n = 420) {
++  const r = rng(seed);
++  const bars = [];
++  let px = 20 + r() * 80;
++  for (let i = 0; i < n; i++) {
++    const drift = 0.0012;
++    px *= 1 + drift + (r() - 0.5) * 0.05;
++    const spread = 0.004 + r() * 0.02;
++    const hi = px * (1 + spread);
++    const lo = px * (1 - spread);
++    bars.push({ o: lo + (hi - lo) * r(), h: hi, l: lo, c: lo + (hi - lo) * r(), v: 5e5 + r() * 5e6 });
++  }
++  return bars;
++}
++
++test('no detector reports a break that did not close through its own trigger', () => {
++  let triggered = 0;
++  let examined = 0;
++
++  for (let seed = 1; seed <= 120; seed++) {
++    const bars = walk(seed);
++    const { s, ind } = withInd(bars);
++    for (let i = 300; i < s.n; i += 7) {
++      for (const setup of detectAll(s, ind, i)) {
++        examined++;
++        if (setup.state !== STATE.TRIGGERED) continue;
++        triggered++;
++        assert.ok(
++          s.c[i] > setup.pivot,
++          `${setup.type} TRIGGERED at seed ${seed} bar ${i} with close ${s.c[i]} <= pivot ${setup.pivot}`,
++        );
++        assert.ok(
++          setup.pivot < s.h[i],
++          `${setup.type} pivot ${setup.pivot} is this bar's own high ${s.h[i]} — a circular trigger`,
++        );
++        assert.ok(
++          setup.distToPivotPct <= 0,
++          `${setup.type} says it broke out yet reports ${setup.distToPivotPct}% still to go`,
++        );
++      }
++    }
++  }
++
++  assert.ok(examined > 500, `expected a meaningful sample, examined ${examined}`);
++  assert.ok(triggered > 0, 'no TRIGGERED setups at all — the invariant would be vacuous');
++});
++
++test('a setup that has not broken out reports a positive distance to its trigger', () => {
++  for (let seed = 200; seed <= 240; seed++) {
++    const bars = walk(seed);
++    const { s, ind } = withInd(bars);
++    for (let i = 300; i < s.n; i += 11) {
++      for (const setup of detectAll(s, ind, i)) {
++        if (setup.state === STATE.TRIGGERED || setup.state === STATE.EXTENDED) continue;
++        assert.ok(
++          setup.distToPivotPct >= 0,
++          `${setup.type} is ${setup.state} yet price is already past the pivot`,
++        );
++      }
++    }
++  }
++});

@@ -331,11 +331,15 @@ export function detectEpisodicPivot(s, ind, i) {
   const gapVol = ind.volRatio[gapIdx];
   const barsSince = i - gapIdx;
 
-  // Trigger: the high of the gap day, or the highest high since it — measured
-  // up to a couple of bars back. Running the window to i made the pivot equal
-  // today's high on every new high, so the setup reported itself as breaking
-  // out for free.
-  const pivot = highestHigh(s, gapIdx, Math.max(gapIdx, i - MIN_BARS_SINCE_HIGH + 1));
+  // Trigger: the high of the gap day, or the highest high since it, measured up
+  // to yesterday. Running the window to i made the pivot equal today's high on
+  // every new high, so the setup reported itself as breaking out for free — and
+  // since the gap search starts at bar i, a gap printed today put the pivot on
+  // that same bar. A gap with no session after it has no level to trade against
+  // yet; it becomes a setup tomorrow.
+  const pivotEnd = i - MIN_BARS_SINCE_HIGH;
+  if (pivotEnd < gapIdx) return null;
+  const pivot = highestHigh(s, gapIdx, pivotEnd);
   // Never let the stock give back the gap — the gap-day low is the line.
   const swingLow = Math.max(lowestLow(s, gapIdx, i), s.l[gapIdx]);
   const stop = stopFor(s, ind, i, pivot, swingLow);
@@ -527,7 +531,9 @@ export function detectInsideCoil(s, ind, i) {
 
   // The coil's ceiling is set by the bars that built it, not by the bar being
   // classified — the inside-bar rule already means today sits under it.
-  const pivot = highestHigh(s, i - coil, Math.max(i - coil, i - MIN_BARS_SINCE_HIGH + 1));
+  const coilEnd = i - MIN_BARS_SINCE_HIGH;
+  if (coilEnd < i - coil) return null;
+  const pivot = highestHigh(s, i - coil, coilEnd);
   const swingLow = lowestLow(s, i - coil - 2, i);
   const stop = stopFor(s, ind, i, pivot, swingLow);
 

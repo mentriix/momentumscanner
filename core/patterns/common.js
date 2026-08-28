@@ -21,10 +21,17 @@ const IMMINENT_MAX_PCT = 4;
 const EXTENDED_ADR_MULT = 2.5;
 
 /**
- * How many bars must separate a base's ceiling from the bar being classified.
- * A high set by the bar under test is not a ceiling, it is today's tick.
+ * How many bars a structural ceiling is measured back from.
+ *
+ * A ceiling is the highest high of every bar up to and including `i - 1`. The
+ * bar being classified is excluded — a high set by the bar under test is not a
+ * ceiling, it is today's tick, and comparing that bar against it is circular.
+ * Nothing further back is excluded, because a high printed yesterday is real
+ * supply: a bar that spikes to 110 and closes at 98 leaves sellers at 110, and
+ * a close at 105 the next day has not cleared them. Excluding two bars instead
+ * of one let exactly that be reported as a breakout of the older 100 rim.
  */
-export const MIN_BARS_SINCE_HIGH = 2;
+export const MIN_BARS_SINCE_HIGH = 1;
 
 /**
  * Classify where price sits relative to the trigger.
@@ -162,8 +169,13 @@ export function findBase(s, ind, i, { minLen = 10, maxLen = 130 } = {}) {
 
     const depthPct = ((high - low) / high) * 100;
     if (depthPct > 45) continue;                       // that is a downtrend, not a base
+    // Ceiling set at the very start of the window and never revisited, which
+    // makes it a leftover rather than a level this base is working against.
+    // Measured against the span the high could occupy (start..i-1) rather than
+    // against `len`: compared to `len` the test could not reject anything once
+    // the ceiling window stopped reaching bar i.
     const barsSinceHigh = i - highIdx;
-    if (barsSinceHigh > len * 0.9) continue;           // ceiling set at the very start and never revisited
+    if (barsSinceHigh > (len - 1) * 0.9) continue;
 
     // Price may be under the ceiling, or through it by a sane amount. A
     // breakout is a state of this base, not the end of it. Collapsed still is.
@@ -318,11 +330,13 @@ export function stopFor(s, ind, i, pivot, swingLow) {
   const widest = pivot - atr * 2.6;
   const tightest = pivot - atr * 1.0;
 
-  const stop = Math.min(Math.max(structural, widest), tightest);
-  // At or below zero means ATR has blown out past the price itself. Keep it a
-  // positive level so risk stays a finite percentage, and let maxRiskPct throw
-  // the setup out rather than have a nonsensical price reach the screen.
-  return stop > 0 ? stop : pivot * 0.5;
+  // May come back non-positive when ATR has blown out past the price itself.
+  // That is returned as it is: detectAll rejects any setup whose stop is not a
+  // positive level below the pivot, which drops the setup. Substituting a
+  // round fraction of the pivot instead would have put an invented price on
+  // screen, labelled as the level that says the setup failed, and it would
+  // have passed that filter — a fabricated stop is worse than no setup.
+  return Math.min(Math.max(structural, widest), tightest);
 }
 
 /** Assemble a Setup object with the derived fields filled in. */

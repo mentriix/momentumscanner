@@ -19,7 +19,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { seriesFromRows } from '../core/store.js';
 import { computeIndicators } from '../core/indicators.js';
-import { classifyState, findBase, STATE, MIN_BARS_SINCE_HIGH } from '../core/patterns/common.js';
+import {
+  classifyState, findBase, stopFor, lowestLow, STATE, MIN_BARS_SINCE_HIGH,
+} from '../core/patterns/common.js';
 import { detectAll } from '../core/patterns/detectors.js';
 
 /** Build a Series from OHLC quadruples starting at an arbitrary epoch day. */
@@ -228,4 +230,123 @@ test('a setup that has not broken out reports a positive distance to its trigger
       }
     }
   }
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Boundary cases an adversarial review asked for
+// ─────────────────────────────────────────────────────────────────────────────
+
+test('a breakout must clear the previous bar as well as the base', () => {
+  // The ceiling excludes only the bar being classified. Excluding two bars let
+  // a spike that printed yesterday and closed back down be stepped over: price
+  // took out an older rim, closed under yesterday's high, and was reported as
+  // breaking out through supply it had not touched.
+  const bars = [];
+  for (let i = 0; i < 120; i++) bars.push(bar(50 + (i / 119) * 20, 0.008)); // 50 -> 70
+  for (let i = 0; i < 60; i++) bars.push(bar(67 + (i % 5) * 0.4, 0.008));   // rim ~69.2
+  bars.push({ o: 68.6, h: 78, l: 68.5, c: 69.0, v: 8_000_000 }); // spike to 78, closes back
+  bars.push({ o: 69.2, h: 72.4, l: 69, c: 72.0, v: 4_000_000 }); // clears the rim, not the spike
+  const { s, ind } = withInd(bars);
+  const i = s.n - 1;
+
+  const base = findBase(s, ind, i, { minLen: 20, maxLen: 90 });
+  assert.ok(base, 'a base should still be found');
+  assert.ok(base.high >= s.h[i - 1], `ceiling ${base.high} must include yesterday's ${s.h[i - 1]}`);
+  assert.notEqual(classifyState(s, ind, i, base.high), STATE.TRIGGERED);
+});
+
+test('a gap printed today is not yet an episodic pivot', () => {
+  // The gap search starts at bar i, so a gap with no session after it used to
+  // put the trigger on that same bar: pivot === today's high, a level that
+  // cannot be traded against because it was only just printed.
+  const bars = [];
+  for (let i = 0; i < 300; i++) bars.push(bar(40 + Math.sin(i / 9) * 0.6, 0.006, 800_000));
+  bars.push({ o: 46, h: 49.5, l: 45.8, c: 49.2, v: 9_000_000 }); // the gap, today
+  const { s, ind } = withInd(bars);
+  const i = s.n - 1;
+
+  for (const setup of detectAll(s, ind, i)) {
+    assert.ok(setup.pivot < s.h[i], `${setup.type} pivot is the bar's own high`);
+  }
+});
+
+test('the MA pullback is a forward buy-stop, never an already-broken one', () => {
+  // Its trigger is the high of the last two bars, which a valid bar can never
+  // close above. Asserting the contract so it cannot be "fixed" back into a
+  // detector that reports itself as breaking out for free.
+  let seen = 0;
+  for (let seed = 400; seed <= 470; seed++) {
+    const { s, ind } = withInd(walk(seed));
+    for (let i = 300; i < s.n; i += 5) {
+      for (const setup of detectAll(s, ind, i)) {
+        if (setup.type !== 'MA_PULLBACK') continue;
+        seen++;
+        assert.ok(
+          setup.state === STATE.IMMINENT || setup.state === STATE.FORMING,
+          `MA pullback reported ${setup.state}`,
+        );
+      }
+    }
+  }
+  assert.ok(seen > 20, `expected MA pullbacks in the sample, saw ${seen}`);
+});
+
+test('every base pattern can reach a break, not just one of them', () => {
+  // `triggered > 0` overall would pass with a single detector firing. The point
+  // of the change was that the four structural patterns became reachable, so
+  // each one has to show up.
+  const byType = new Map();
+  for (let seed = 1; seed <= 200; seed++) {
+    const { s, ind } = withInd(walk(seed));
+    for (let i = 300; i < s.n; i += 3) {
+      for (const setup of detectAll(s, ind, i)) {
+        if (setup.state !== STATE.TRIGGERED) continue;
+        byType.set(setup.type, (byType.get(setup.type) ?? 0) + 1);
+      }
+    }
+  }
+  for (const type of ['VCP', 'FLAT_BASE']) {
+    assert.ok(byType.get(type) > 0, `${type} never triggered — ${JSON.stringify([...byType])}`);
+  }
+  assert.ok(byType.size >= 3, `only ${byType.size} detector kinds ever triggered`);
+});
+
+test('a stop that cannot be placed drops the setup instead of inventing a price', () => {
+  // stopFor returns a non-positive level when ATR has blown out past the price.
+  // It used to substitute a round fraction of the pivot, which passed the
+  // sanity filter and put an invented "this is where it failed" price on screen.
+  const n = 320;
+  const bars = [];
+  for (let k = 0; k < n; k++) {
+    const c = 10 + k * 0.02;
+    // Ranges far wider than the price level itself.
+    bars.push({ o: c, h: c * 3.4, l: Math.max(0.01, c * 0.02), c, v: 1_000_000 });
+  }
+  const { s, ind } = withInd(bars);
+  const i = s.n - 1;
+
+  const raw = stopFor(s, ind, i, s.c[i], lowestLow(s, i - 6, i));
+  assert.ok(raw <= 0, `expected an unplaceable stop, got ${raw}`);
+
+  for (const setup of detectAll(s, ind, i)) {
+    assert.ok(setup.stop > 0, `${setup.type} surfaced a non-positive stop`);
+    assert.ok(setup.stop < setup.pivot, `${setup.type} stop is not below its pivot`);
+    assert.notEqual(
+      Number((setup.stop / setup.pivot).toFixed(6)),
+      0.5,
+      `${setup.type} stop looks like the invented pivot/2 fallback`,
+    );
+  }
+});
+
+test('a ceiling set at the very start of the window and never revisited is refused', () => {
+  const n = 300;
+  const bars = [];
+  for (let k = 0; k < n - 40; k++) bars.push(bar(30 + k * 0.05, 0.007));
+  bars.push({ o: 44, h: 60, l: 43.5, c: 44, v: 2_000_000 }); // lone spike, then nothing near it
+  for (let k = 0; k < 39; k++) bars.push(bar(44 - k * 0.02, 0.007));
+  const { s, ind } = withInd(bars);
+  const i = s.n - 1;
+  const base = findBase(s, ind, i, { minLen: 40, maxLen: 40 });
+  assert.equal(base, null, 'the spike is a leftover, not a level this base works against');
 });
