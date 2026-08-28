@@ -44,6 +44,7 @@ export const api = {
   status: () => call('status'),
   getSettings: () => call('getSettings'),
   saveSettings: (patch) => call('saveSettings', patch),
+  revealKey: (name) => call('revealKey', name),
   resetSettings: () => call('resetSettings'),
   providerHealth: () => call('providerHealth'),
   refreshUniverse: () => call('refreshUniverse'),

@@ -129,7 +129,7 @@ test('every store-touching worker method declares its access', async () => {
   // Methods that genuinely do not read or write bars. Everything else must be
   // classified; this list is the deliberate exception, not a catch-all.
   const NO_STORE_ACCESS = new Set([
-    'status', 'getSettings', 'saveSettings', 'resetSettings', 'listBacktests',
+    'status', 'getSettings', 'saveSettings', 'resetSettings', 'revealKey', 'listBacktests',
     'deleteBacktest', 'clearCalibration', 'universe', 'getPrefs', 'putPrefs',
     'providerHealth', 'refreshUniverse', 'cancel', 'jobs',
   ]);

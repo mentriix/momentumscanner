@@ -6,7 +6,7 @@
  * reads from disk with no network at all.
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Shell from '../components/Shell';
 import { Stat, Progress, Empty } from '../components/bits';
 import { api, fmt, useBridge, onProgress } from '../ui/api';
@@ -269,10 +269,10 @@ export default function DataPage() {
                 />
               </div>
               <div className="keys">
-                <KeyField label="Alpaca key" value={settings.apiKeys.alpaca} onSave={(v) => saveKey('alpaca', v)} />
-                <KeyField label="Alpaca secret" value={settings.apiKeys.alpacaSecret} onSave={(v) => saveKey('alpacaSecret', v)} />
-                <KeyField label="Polygon key" value={settings.apiKeys.polygon} onSave={(v) => saveKey('polygon', v)} />
-                <KeyField label="Tiingo token" value={settings.apiKeys.tiingo} onSave={(v) => saveKey('tiingo', v)} />
+                <KeyField label="Alpaca key" name="alpaca" value={settings.apiKeys.alpaca} onSave={(v) => saveKey('alpaca', v)} />
+                <KeyField label="Alpaca secret" name="alpacaSecret" value={settings.apiKeys.alpacaSecret} onSave={(v) => saveKey('alpacaSecret', v)} />
+                <KeyField label="Polygon key" name="polygon" value={settings.apiKeys.polygon} onSave={(v) => saveKey('polygon', v)} />
+                <KeyField label="Tiingo token" name="tiingo" value={settings.apiKeys.tiingo} onSave={(v) => saveKey('tiingo', v)} />
               </div>
               <p className="fine">Keys are stored in plain text in the app's data folder on this machine and are only ever sent to the provider they belong to.</p>
             </>
@@ -411,10 +411,80 @@ export default function DataPage() {
   );
 }
 
-function KeyField({ label, value, onSave }) {
+/** Open eye — the field is currently readable. */
+function EyeOpen() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M1.6 12S5.5 5 12 5s10.4 7 10.4 7-3.9 7-10.4 7S1.6 12 1.6 12Z" />
+      <circle cx="12" cy="12" r="3.1" />
+    </svg>
+  );
+}
+
+/** Struck-through eye — the field is masked. */
+function EyeClosed() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M9.9 5.2A9.6 9.6 0 0 1 12 5c6.5 0 10.4 7 10.4 7a17.9 17.9 0 0 1-3.5 4.3M6.2 6.7A17.6 17.6 0 0 0 1.6 12S5.5 19 12 19a9.7 9.7 0 0 0 4-.85" />
+      <path d="M9.9 9.9a3.1 3.1 0 0 0 4.3 4.3" />
+      <path d="M3 3l18 18" />
+    </svg>
+  );
+}
+
+/**
+ * One API credential.
+ *
+ * The engine never puts key material in the settings payload, so `value`
+ * arrives as a row of bullets whenever a key is stored. Unmasking therefore
+ * cannot be a local `type` flip — there is nothing behind the bullets to
+ * reveal — and the eye asks the engine for that one field before it opens.
+ * A key the user has typed in this session is already here and needs no trip.
+ */
+function KeyField({ label, name, value, onSave }) {
   const [v, setV] = useState(value ?? '');
   const [show, setShow] = useState(false);
-  useEffect(() => setV(value ?? ''), [value]);
+  const [busy, setBusy] = useState(false);
+  // What the engine handed back, so re-masking can restore it and a blur after
+  // a reveal does not write the key back over itself.
+  const revealed = useRef(null);
+
+  useEffect(() => {
+    setV(value ?? '');
+    setShow(false);
+    revealed.current = null;
+  }, [value]);
+
+  const masked = v === value && Boolean(value);
+
+  const toggle = async () => {
+    if (show) {
+      setShow(false);
+      // Put the bullets back rather than leaving the key sitting in the DOM.
+      if (revealed.current !== null && v === revealed.current) setV(value ?? '');
+      return;
+    }
+    if (masked && name) {
+      setBusy(true);
+      try {
+        const res = await api.revealKey(name);
+        revealed.current = res?.value ?? '';
+        setV(revealed.current);
+      } catch {
+        // Leave the mask in place; the field stays exactly as it was.
+      } finally {
+        setBusy(false);
+      }
+    }
+    setShow(true);
+  };
+
+  const commit = () => {
+    if (v === value) return;                 // untouched, still the mask
+    if (v === revealed.current) return;      // revealed but not edited
+    onSave(v);
+  };
+
   return (
     <div className="field">
       <label>{label}</label>
@@ -424,11 +494,23 @@ function KeyField({ label, value, onSave }) {
           value={v}
           placeholder="not set"
           onChange={(e) => setV(e.target.value)}
-          onBlur={() => v !== value && onSave(v)}
+          onBlur={commit}
           style={{ flex: 1, minWidth: 0 }}
         />
-        <button className="btn" style={{ padding: '0 8px' }} onClick={() => setShow((s) => !s)} title={show ? 'Hide' : 'Show'}>
-          {show ? '×' : '•'}
+        <button
+          type="button"
+          className="btn"
+          style={{ padding: '0 9px', color: show ? 'var(--fg)' : 'var(--fg-3)' }}
+          disabled={busy}
+          // Keeps the click from blurring the input first, which would commit
+          // the mask as an edit on the way to opening the eye.
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={toggle}
+          title={show ? 'Hide' : 'Show'}
+          aria-label={show ? `Hide ${label}` : `Show ${label}`}
+          aria-pressed={show}
+        >
+          {show ? <EyeOpen /> : <EyeClosed />}
         </button>
       </div>
     </div>

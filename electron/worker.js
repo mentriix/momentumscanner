@@ -81,6 +81,22 @@ const METHODS = {
   },
   resetSettings: () => redactSettings(resetSettings()),
 
+  /**
+   * The raw value of one API key, on request.
+   *
+   * Redaction exists so key material is not pushed to the renderer on every
+   * status poll. It was never meant to stop the person who typed the key from
+   * checking what they typed — without this they cannot tell a good token from
+   * one with a stray space in it, which is exactly the failure a masked field
+   * hides. So the key is still absent from every automatic payload and is only
+   * handed over when the settings screen asks for this one field by name.
+   */
+  revealKey: (name) => {
+    const value = getSettings().apiKeys?.[String(name)];
+    if (value === undefined) throw new Error(`unknown key: ${name}`);
+    return { value };
+  },
+
   listBacktests: () => {
     try {
       return fs
