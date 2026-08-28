@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { rankByLiquidity } from '../core/sync.js';
+import { fetchUniverse } from '../core/universe.js';
+import { setDataRoot } from '../core/config.js';
 
 const mk = (symbol, dollarVol, marketCap) => ({ symbol, dollarVol, marketCap });
 
@@ -42,4 +47,58 @@ test('the input array is not mutated', () => {
 
 test('an empty selection ranks to an empty list', () => {
   assert.deepEqual(rankByLiquidity([]), []);
+});
+
+test('a failed symbol-directory fetch never shrinks the universe', async () => {
+  // The bundled fallback holds 285 names against the ~6,350 the exchanges list.
+  // Writing it over a good cache turned one transient network error into a
+  // permanent change: later syncs target only the universe, so everything else
+  // stopped being maintained. Observed live — 6,353 symbols became 284.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uni-'));
+  setDataRoot(dir);
+
+  const cached = Array.from({ length: 4000 }, (_, i) => ({
+    symbol: `S${i}`, name: `Name ${i}`, exchange: 'nasdaq', etf: false,
+  }));
+  fs.writeFileSync(
+    path.join(dir, 'universe.json'),
+    // Deliberately older than the cache TTL: an expired real universe still
+    // beats the fallback by an order of magnitude.
+    JSON.stringify({ fetchedAt: Date.now() - 400 * 24 * 3600 * 1000, symbols: cached }),
+  );
+
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error('network down'); };
+  try {
+    const out = await fetchUniverse({ force: true });
+    assert.equal(out.length, 4000, 'the cached universe must survive a failed fetch');
+
+    const onDisk = JSON.parse(fs.readFileSync(path.join(dir, 'universe.json'), 'utf8'));
+    assert.equal(onDisk.symbols.length, 4000, 'and must not be overwritten by the fallback');
+  } finally {
+    globalThis.fetch = realFetch;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the bundled fallback is used when nothing is cached, but never persisted', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uni-'));
+  setDataRoot(dir);
+
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error('network down'); };
+  try {
+    const out = await fetchUniverse({ force: true });
+    assert.ok(out.length > 0, 'a first run with no cache still gets a working list');
+    assert.ok(out.length < 500, 'and it is the bundled fallback');
+
+    assert.equal(
+      fs.existsSync(path.join(dir, 'universe.json')),
+      false,
+      'caching the fallback would stop the directory ever being retried',
+    );
+  } finally {
+    globalThis.fetch = realFetch;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
