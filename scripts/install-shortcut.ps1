@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Creates (or refreshes) the MBreakOut shortcut on the Desktop.
+  Creates (or refreshes) the MBOut shortcut on the Desktop.
 
 .DESCRIPTION
   Windows caches shortcut icons by (path, index). Repointing a shortcut at the
@@ -25,7 +25,7 @@
 
 [CmdletBinding()]
 param(
-  [string] $Name = 'MBreakOut',
+  [string] $Name = 'MBOut',
   [string] $Root
 )
 
@@ -79,7 +79,7 @@ $sc = $shell.CreateShortcut($lnk)
 $sc.TargetPath = $exe
 $sc.WorkingDirectory = $unpacked.FullName
 $sc.IconLocation = "$iconPath,0"
-$sc.Description = 'MBreakOut - momentum breakout scanner'
+$sc.Description = 'MBOut - momentum breakout scanner'
 $sc.WindowStyle = 1
 $sc.Save()
 

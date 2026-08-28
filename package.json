@@ -1,6 +1,6 @@
 {
-  "name": "mbreakout",
-  "productName": "MBreakOut",
+  "name": "mbout",
+  "productName": "MBOut",
   "version": "2.0.0",
   "description": "Momentum breakout scanner",
   "private": true,
@@ -35,8 +35,8 @@
     "wait-on": "^8.0.2"
   },
   "build": {
-    "appId": "com.mbreakout.app",
-    "productName": "MBreakOut",
+    "appId": "com.mbout.app",
+    "productName": "MBOut",
     "files": [
       "electron/**/*",
       "core/**/*",
@@ -77,14 +77,14 @@
       "installerIcon": "build/icon.ico",
       "uninstallerIcon": "build/icon.ico",
       "installerHeaderIcon": "build/icon.ico",
-      "shortcutName": "MBreakOut",
+      "shortcutName": "MBOut",
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true
     },
     "artifactName": "${productName}-${version}-${os}.${ext}",
     "portable": {
-      "artifactName": "MBreakOut-${version}-portable.exe"
+      "artifactName": "MBOut-${version}-portable.exe"
     }
   },
-  "author": "MBreakOut"
+  "author": "MBOut"
 }

@@ -44,6 +44,33 @@ function dataRoot() {
   return process.env.MSCAN_DATA_DIR || app.getPath('userData');
 }
 
+/**
+ * Carry the store over from the app's former name.
+ *
+ * userData is derived from the app name, so renaming MBreakOut to MBOut points
+ * Electron at a directory that does not exist yet. Everything the app has ever
+ * built - the bar store, the settings, the calibration, the window state -
+ * would still be sitting in the old folder, invisible, and the app would open
+ * looking freshly installed with an empty universe.
+ *
+ * Renaming the folder once, on the first launch under the new name, keeps it.
+ * The paths are built from `appData` rather than `getPath('userData')` because
+ * the latter already answers with the new name. It runs before the first read,
+ * does nothing once the new folder exists, and treats a failed rename as
+ * non-fatal - the worst case is the old store is left where it is.
+ */
+function adoptLegacyUserData() {
+  const from = path.join(app.getPath('appData'), 'MBreakOut');
+  const to = path.join(app.getPath('appData'), 'MBOut');
+  if (!fs.existsSync(from) || fs.existsSync(to)) return;
+  try {
+    fs.renameSync(from, to);
+    console.log(`[app] moved the store from ${from} to ${to}`);
+  } catch (err) {
+    console.warn(`[app] could not move the store out of ${from}: ${err.message}`);
+  }
+}
+
 function startWorker() {
   bridge = createBridge({
     workerUrl: new URL('./worker.js', import.meta.url),
@@ -163,7 +190,7 @@ async function createWindow() {
     minHeight: 680,
     backgroundColor: '#0b0c10',
     show: false,
-    title: 'MBreakOut',
+    title: 'MBOut',
     // Windows and Linux take the window icon from here; macOS uses the bundle
     // icon electron-builder generates from build/icon.png.
     ...(windowIcon() ? { icon: windowIcon() } : {}),
@@ -291,12 +318,12 @@ function buildMenu() {
         label: app.getName(),
         submenu: [
           {
-            label: 'About MBreakOut',
+            label: 'About MBOut',
             click: () =>
               dialog.showMessageBox(mainWindow, {
                 type: 'info',
-                title: 'MBreakOut',
-                message: `MBreakOut ${app.getVersion()}`,
+                title: 'MBOut',
+                message: `MBOut ${app.getVersion()}`,
                 detail:
                   'Momentum breakout scanner: pattern detection, star-rated setups and\n' +
                   'walk-forward backtesting on a local market-data store.\n\n' +
@@ -383,8 +410,9 @@ ipcMain.handle('app:openExternal', (_evt, url) => {
 
 // Windows groups taskbar buttons and picks the icon by AppUserModelID; without
 // this an unpackaged run shows up as "Electron" with the default icon.
-app.setName('MBreakOut');
-app.setAppUserModelId('com.mbreakout.app');
+app.setName('MBOut');
+app.setAppUserModelId('com.mbout.app');
+adoptLegacyUserData();
 
 app.whenReady().then(async () => {
   startWorker();

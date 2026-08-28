@@ -94,7 +94,7 @@ export default function Shell({ title, children, right }) {
   return (
     <>
       <Head>
-        <title>{title ? `${title} · MBreakOut` : 'MBreakOut'}</title>
+        <title>{title ? `${title} · MBOut` : 'MBOut'}</title>
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
       </Head>
@@ -124,7 +124,7 @@ export default function Shell({ title, children, right }) {
                 strokeLinejoin="round"
               />
             </svg>
-            <span className="name">MBreakOut</span>
+            <span className="name">MBOut</span>
           </div>
 
           <nav className="nodrag">

@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="MBreakOut">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="MBOut">
   <!--
     Kept in sync with scripts/make-icons.js, which redraws these exact shapes to
     produce build/icon.ico and build/icon.png. Change one, change the other.

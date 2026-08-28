@@ -22,6 +22,9 @@
 import { useEffect, useState } from 'react';
 import { api, hasBridge } from './api';
 
+// Keeps the app's former name. This is a storage key, not a label: renaming it
+// orphans every preference already saved under it, and the UI would come back
+// with its columns, filters and thresholds reset for no reason the user asked for.
 const KEY = 'mbreakout.prefs.v1';
 
 let mirror = {};

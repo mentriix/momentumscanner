@@ -1,4 +1,4 @@
-# MBreakOut
+# MBOut
 
 A desktop app that hunts for momentum setups **before** they break out, rates them 1–5 stars, and — crucially — backs the rating with a walk-forward backtest instead of an opinion.
 
@@ -50,14 +50,14 @@ On a 1,710-symbol / 3-year run the model was adopted with a **weak** signal: 0.0
 npm install
 ```
 
-**Build a real, named application** (this is what puts `MBreakOut.exe` with its
+**Build a real, named application** (this is what puts `MBOut.exe` with its
 own icon on your machine, rather than a window called "Electron"):
 
 ```bash
 npm run app:pack
 ```
 
-The result lands in `release/win-<arch>-unpacked/MBreakOut.exe`. For an
+The result lands in `release/win-<arch>-unpacked/MBOut.exe`. For an
 installer that creates Start Menu and Desktop shortcuts for you:
 
 ```bash
@@ -79,7 +79,7 @@ npm run app:dev
 ### Where the data lives
 
 The packaged app keeps its market store in the OS application-data folder
-(`%APPDATA%\MBreakOut` on Windows). Running from source uses `./data` instead.
+(`%APPDATA%\MBOut` on Windows). Running from source uses `./data` instead.
 Point either at the other with `MSCAN_DATA_DIR`, which is also how the CLI and
 the app share one store.
 
