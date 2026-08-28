@@ -73,7 +73,16 @@ export function runBacktest(opts = {}) {
   if (!data.bench) throw new Error('Benchmark history missing — sync SPY or QQQ first.');
 
   const lastDay = latestDay(data);
-  const fromDay = opts.from ? isoToEpochDay(opts.from) : lastDay - 365 * 3;
+  // Default to every year the store actually holds, less the warm-up a MA200
+  // and a 52-week high need before the first signal can be judged.
+  //
+  // This was a hard-coded three years, which quietly capped the evidence at a
+  // third of what was on disk after the history setting was raised to ten —
+  // and three years is one market, not several. Measured on the wider window,
+  // conclusions drawn from the narrow one did not survive: a star ranking that
+  // separated at 5 SE over 2023-2026 came apart completely once 2017-2022 was
+  // included. A calibration is only as honest as the range it saw.
+  const fromDay = opts.from ? isoToEpochDay(opts.from) : earliestUsableDay(data, lastDay);
   const toDay = opts.to ? isoToEpochDay(opts.to) : lastDay;
 
   // ── Phase 1: market context ─────────────────────────────────────────────
@@ -253,6 +262,20 @@ function roundParts(parts) {
  * Rank every symbol once per month and keep the snapshots in ascending day
  * order. A lookup for day D uses the newest snapshot strictly before D.
  */
+/**
+ * The first day a signal can be judged on: the earliest bar in the store plus
+ * the warm-up, floored at ten years so one symbol with a very deep history
+ * cannot stretch the run across a market nobody has data for.
+ */
+function earliestUsableDay(data, lastDay) {
+  let earliest = Infinity;
+  for (const s of data.series.values()) {
+    if (s.n > WARMUP_BARS && s.t[0] < earliest) earliest = s.t[0];
+  }
+  if (!Number.isFinite(earliest)) return lastDay - 365 * 3;
+  return Math.max(earliest + WARMUP_BARS * 1.45, lastDay - 365 * 10);
+}
+
 function buildRankSnapshots(data, fromDay, toDay) {
   const days = [];
   for (let d = fromDay; d <= toDay; d += 21) days.push(d);
