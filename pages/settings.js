@@ -283,13 +283,13 @@ export default function DataPage() {
       <section className="card pad">
         <div className="shead">
           <div>
-            <h3>Star calibration</h3>
+            <h3>Rating calibration</h3>
             <p className="sub">
               {status?.calibration
                 ? status.calibration.usingModel
-                  ? 'Ratings come from an evidence model fitted on backtested trades and validated on a holdout.'
+                  ? 'Ratings come from an evidence model fitted on backtested trades and walked forward a year at a time.'
                   : 'Ratings use composite-score bands from the last backtest.'
-                : 'No calibration yet — ratings fall back to fixed thresholds and are marked uncalibrated everywhere they appear.'}
+                : 'No calibration yet — ratings rank on the composite score and are marked uncalibrated everywhere they appear.'}
               {settings?.autoCalibrate !== false
                 ? ' Rebuilt automatically at the end of every sync, so the scale always describes the bars you hold.'
                 : ' Automatic rebuilding is off, so this scale ages as the store moves on.'}
@@ -300,7 +300,7 @@ export default function DataPage() {
               <button
                 className={`chip ${settings.autoCalibrate !== false ? 'on' : ''}`}
                 onClick={() => saveField({ autoCalibrate: settings.autoCalibrate === false })}
-                title="Re-cut the star bands at the end of every sync"
+                title="Re-cut the rating band at the end of every sync"
               >
                 Auto after sync
               </button>

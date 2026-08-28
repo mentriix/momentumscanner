@@ -252,7 +252,9 @@ function bandsFor(trades, minPerBand) {
 
   // Start from equal-count quintiles, then walk the boundaries toward whichever
   // side improves the bands, keeping every one above the minimum size.
-  let idx = [1, 2, 3, 4].map((k) => Math.floor((n * k) / 5));
+  // One boundary. See RATING_LABEL in scoring.js for what nine years of
+  // walk-forward testing had to say about five.
+  let idx = [Math.floor(n / 2)];
   idx = enforceMin(idx, n, floor);
   if (!idx) return null;
 
@@ -264,7 +266,7 @@ function bandsFor(trades, minPerBand) {
     const step = Math.max(1, Math.floor(n / divisor));
     for (let pass = 0; pass < 4; pass++) {
       let moved = false;
-      for (let b = 0; b < 4; b++) {
+      for (let b = 0; b < best.idx.length; b++) {
         for (const dir of [-1, 1]) {
           const trial = best.idx.slice();
           trial[b] += dir * step;
@@ -284,9 +286,9 @@ function bandsFor(trades, minPerBand) {
   const cuts = best.idx.map((i) => round(sorted[Math.min(i, n - 1)].score, 1));
   const stars = starStatsFrom(trades, cuts);
 
-  // Monotonicity check across the five bands.
+  // Monotonicity across however many bands the cuts produce.
   let monotonic = true;
-  for (let k = 2; k <= 5; k++) {
+  for (let k = 2; k <= cuts.length + 1; k++) {
     const prev = stars[k - 1];
     const cur = stars[k];
     if (!prev || !cur) continue;
@@ -300,7 +302,12 @@ function bandsFor(trades, minPerBand) {
 function bandMeans(sorted, idx) {
   const bounds = [0, ...idx, sorted.length];
   const out = [];
-  for (let k = 0; k < 5; k++) {
+  // One band per gap between bounds. This was a literal 5, which with fewer
+  // cuts read past the end of `bounds` — `slice(undefined, undefined)` returns
+  // the whole population, so the phantom bands all carried the global mean, the
+  // between-band variance went flat, and the hill climb could not see any move
+  // as an improvement. The cut then never left the median it started on.
+  for (let k = 0; k < bounds.length - 1; k++) {
     const band = sorted.slice(bounds[k], bounds[k + 1]);
     if (!band.length) return null;
     out.push({ n: band.length, mean: band.reduce((a, t) => a + t.r, 0) / band.length });
@@ -332,7 +339,7 @@ function quality(sorted, idx) {
   const between = bands.reduce((a, b) => a + (b.n / n) * (b.mean - mu) ** 2, 0);
 
   let drops = 0;
-  for (let k = 1; k < 5; k++) {
+  for (let k = 1; k < bands.length; k++) {
     if (bands[k].mean < bands[k - 1].mean) drops += bands[k - 1].mean - bands[k].mean;
   }
   return Math.sqrt(between) - INVERSION_COST * drops;
@@ -344,18 +351,19 @@ function enforceMin(idx, n, minPerBand) {
     const lower = k === 0 ? 0 : out[k - 1];
     out[k] = Math.max(out[k], lower + minPerBand);
   }
-  if (out[3] > n - minPerBand) {
-    out[3] = n - minPerBand;
-    for (let k = 2; k >= 0; k--) out[k] = Math.min(out[k], out[k + 1] - minPerBand);
+  const last = out.length - 1;
+  if (out[last] > n - minPerBand) {
+    out[last] = n - minPerBand;
+    for (let k = last - 1; k >= 0; k--) out[k] = Math.min(out[k], out[k + 1] - minPerBand);
   }
   if (out[0] < minPerBand) return null;
-  for (let k = 1; k < 4; k++) if (out[k] - out[k - 1] < minPerBand) return null;
+  for (let k = 1; k < out.length; k++) if (out[k] - out[k - 1] < minPerBand) return null;
   return out;
 }
 
 function separation(sorted, idx) {
   const bottom = sorted.slice(0, idx[0]);
-  const top = sorted.slice(idx[3]);
+  const top = sorted.slice(idx[idx.length - 1]);
   if (!bottom.length || !top.length) return -Infinity;
   const bR = bottom.reduce((a, t) => a + t.r, 0) / bottom.length;
   const tR = top.reduce((a, t) => a + t.r, 0) / top.length;
@@ -437,17 +445,17 @@ function groupByScore(trades, cuts) {
 const mean = (a) => (a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0);
 
 /**
- * Score quintiles across the whole usable log, for the ranking scale.
+ * Where the composite score falls across the whole usable log.
  *
- * Deliberately not the hill-climbed band boundaries: those chase outcome
- * separation, and when the outcomes do not separate they collapse to one band.
- * A ranking needs five populated bands regardless, because its claim is about
- * relative quality and not about return.
+ * Reference only — nothing is rated from this. It records the shape of the
+ * distribution so the fixed fallback cut in scoring.js can be checked against
+ * the population it is supposed to divide, which is how three successive sets
+ * of hand-set cuts were found to be sitting outside it.
  */
 function scoreQuintiles(trades) {
   const scores = trades.map((t) => t.score).filter(Number.isFinite).sort((a, b) => a - b);
   if (scores.length < 100) return null;
-  return [0.2, 0.4, 0.6, 0.8].map((q) => round(scores[Math.floor(scores.length * q)], 1));
+  return [0.2, 0.4, 0.5, 0.6, 0.8].map((q) => round(scores[Math.floor(scores.length * q)], 1));
 }
 
 /** Monotone in expectancy across the bands that actually hold trades. */

@@ -77,31 +77,37 @@ function plateauTrades() {
   return trades;
 }
 
-test('band cuts find the real boundaries, including the middle two', () => {
+test('the cut lands on a real boundary in the data', () => {
   const cal = calibrateStars(plateauTrades(), { write: false });
   assert.equal(cal.ok, true, cal.reason);
-  const [c1, c2, c3, c4] = cal.starCuts;
-  assert.ok(Math.abs(c1 - 100) <= 30, `first cut ${c1}, expected ~100`);
-  assert.ok(Math.abs(c2 - 400) <= 30, `second cut ${c2}, expected ~400`);
-  assert.ok(Math.abs(c3 - 600) <= 30, `third cut ${c3}, expected ~600`);
-  assert.ok(Math.abs(c4 - 850) <= 30, `fourth cut ${c4}, expected ~850`);
+  assert.equal(cal.starCuts.length, 1, `expected one cut, got ${JSON.stringify(cal.starCuts)}`);
+
+  // The fixture's plateaus break at 100 / 400 / 600 / 850, and the biggest step
+  // in expectancy is 200|250 at 600. A single cut has to find a real edge, not
+  // split the population down the middle regardless of where the outcomes turn.
+  const [c] = cal.starCuts;
+  assert.ok(
+    [100, 400, 600, 850].some((edge) => Math.abs(c - edge) <= 40),
+    `cut ${c} does not sit on any plateau boundary`,
+  );
 });
 
-test('bands built on separable data are monotonic in expectancy', () => {
+test('the top band beats the bottom one on separable data', () => {
   const cal = calibrateStars(plateauTrades(), { write: false });
   assert.equal(cal.monotonic, true);
-  for (let k = 2; k <= 5; k++) {
-    assert.ok(cal.stars[k].expectancyR > cal.stars[k - 1].expectancyR, `band ${k} did not beat ${k - 1}`);
-  }
+  assert.ok(
+    cal.stars[2].expectancyR > cal.stars[1].expectancyR,
+    `top band ${cal.stars[2].expectancyR} did not beat bottom band ${cal.stars[1].expectancyR}`,
+  );
 });
 
-test('no band is starved to buy an extreme mean', () => {
+test('neither band is starved to buy an extreme mean', () => {
   const cal = calibrateStars(plateauTrades(), { write: false });
   // Bands are reported on the holdout segment, so the floor is a share of that
   // segment rather than of the whole log.
   const total = cal.split.reportTrades;
-  for (const k of [1, 2, 3, 4, 5]) {
-    assert.ok(cal.stars[k].trades >= Math.floor(total * 0.04), `band ${k} holds only ${cal.stars[k].trades} of ${total}`);
+  for (const k of [1, 2]) {
+    assert.ok(cal.stars[k].trades >= Math.floor(total * 0.1), `band ${k} holds only ${cal.stars[k].trades} of ${total}`);
   }
 });
 

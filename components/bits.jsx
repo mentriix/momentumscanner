@@ -1,29 +1,34 @@
 /**
- * Small shared display pieces: stars, state pills, stat blocks, progress.
+ * Small shared display pieces: ratings, state pills, stat blocks, progress.
  */
 
 import { STATE_LABEL, SETUP_LABEL, STAR_SOURCE_LABEL, isCalibratedSource } from '../ui/api';
+import { RATING_LABEL, RATING_BANDS } from '../core/ratings';
 
 /**
- * Star rating.
+ * Setup rating.
  *
- * `source` decides how it is drawn, and the predicate behind that used to be
- * `source === 'model'` alone — so a rating from real backtest-derived score
- * bands rendered hollow and told the user to go and run the backtest they had
- * already run, while the page banner used a different test and stayed silent.
- * Both now read the same taxonomy.
+ * Two bands, drawn as a labelled pill rather than a row of stars. Five stars
+ * implied a resolution nine years of walk-forward testing could not find — see
+ * RATING_LABEL in core/scoring.js — and a glyph scale is a promise of precision
+ * in itself: nobody reads three stars out of five as "somewhere in the upper
+ * half", which is all the data will support.
  *
- * `n === null` is its own state: the calibration has no observations at all for
- * this setup or state, which is neither a high rating nor a low one. It is
- * drawn as a dash rather than as stars, because there is nothing to award.
+ * `source` decides how it is drawn. A rating measured against real backtested
+ * outcomes is filled; a fixed fallback is outlined and muted, so the two are
+ * distinguishable across a whole table without hovering any of it.
+ *
+ * `n === null` is its own state: the calibration has no observation for this
+ * setup at all, which is neither a high rating nor a low one. It is drawn as
+ * "no data", because there is nothing to award.
  */
-export function Stars({ n, source, expectedR, size = 13 }) {
+export function Rating({ n, source, expectedR }) {
   const calibrated = isCalibratedSource(source);
-  const label = STAR_SOURCE_LABEL[source] ?? 'uncalibrated';
+  const sourceLabel = STAR_SOURCE_LABEL[source] ?? 'uncalibrated';
 
   if (n == null) {
     return (
-      <span className="none" title={`No historical trades for this setup or state — ${label}. The rating is withheld rather than guessed.`}>
+      <span className="none" title={`No historical trades for this setup or state — ${sourceLabel}. The rating is withheld rather than guessed.`}>
         no data
         <style jsx>{`
           .none {
@@ -40,48 +45,44 @@ export function Stars({ n, source, expectedR, size = 13 }) {
     );
   }
 
+  const top = n >= RATING_BANDS;
   const title = calibrated
-    ? `${n}/5 — ${label}${Number.isFinite(expectedR) ? ` (${expectedR > 0 ? '+' : ''}${expectedR.toFixed(3)}R measured)` : ''}`
-    : `${n}/5 — ${label}`;
+    ? `${RATING_LABEL[n] ?? n} — ${sourceLabel}${Number.isFinite(expectedR) ? ` (${expectedR > 0 ? '+' : ''}${expectedR.toFixed(3)}R measured)` : ''}`
+    : `${RATING_LABEL[n] ?? n} — ${sourceLabel}. Ranking only; no measured expectancy behind it.`;
 
   return (
-    // An uncalibrated rating is drawn in the muted foreground rather than the
-    // star colour. `calibrated` was computed here and then never used, so fixed
-    // fallback thresholds rendered in exactly the same gold as bands measured
-    // against real trades — the tooltip was the only thing that told them
-    // apart, and nobody hovers a whole table.
-    <span className={`wrap ${calibrated ? '' : 'raw'}`} title={title}>
-      {[1, 2, 3, 4, 5].map((k) => (
-        <svg key={k} width={size} height={size} viewBox="0 0 24 24" className={k <= n ? 'on' : 'off'}>
-          <path
-            d="M12 2.5l2.9 6.1 6.6.9-4.8 4.6 1.2 6.6L12 17.6 6.1 20.7l1.2-6.6L2.5 9.5l6.6-.9z"
-            fill={k <= n ? 'currentColor' : 'none'}
-            stroke="currentColor"
-            strokeWidth={k <= n ? 0 : 1.6}
-            strokeLinejoin="round"
-          />
-        </svg>
-      ))}
-
+    <span className={`pill ${top ? 'top' : 'base'} ${calibrated ? 'measured' : 'raw'}`} title={title}>
+      {RATING_LABEL[n] ?? n}
       <style jsx>{`
-        .wrap {
-          display: inline-flex;
-          align-items: center;
-          gap: 1px;
+        .pill {
+          display: inline-block;
+          font-size: 0.68rem;
+          font-weight: 700;
+          letter-spacing: 0.06em;
+          text-transform: uppercase;
+          border-radius: 4px;
+          padding: 2px 7px;
+          white-space: nowrap;
+          border: 1px solid transparent;
+        }
+        .top.measured {
           color: var(--star);
-          line-height: 0;
+          background: var(--amber-dim);
+          border-color: var(--star);
         }
-        .raw {
+        .base.measured {
+          color: var(--fg-2);
+          background: var(--s3);
+          border-color: var(--b2);
+        }
+        /* Nothing measured stands behind these, so they are outlined only. */
+        .top.raw {
+          color: var(--fg-2);
+          border-color: var(--b2);
+        }
+        .base.raw {
           color: var(--fg-3);
-        }
-        .off {
-          opacity: 0.28;
-        }
-        .dot {
-          margin-left: 3px;
-          font-size: 0.7rem;
-          color: var(--fg-3);
-          line-height: 1;
+          border-color: var(--b1);
         }
       `}</style>
     </span>

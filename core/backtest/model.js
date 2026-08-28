@@ -50,19 +50,48 @@ import { aggregate, embargoEdge, splitTrades, separationStderr } from './stats.j
  * The factor list is deliberately fixed and small. Each entry says where to
  * read the value from a trade (or a live scan row) and how to bucket it.
  */
-export const FACTORS = [
+/**
+ * What the model is allowed to read.
+ *
+ * Twelve factors were offered, chosen because they were the ones the scanner
+ * already computed. Walked forward across 2017-2026 — each factor fitted on
+ * every prior year and graded on the next, 97,110 trades — most of them carry
+ * no ordering into the future at all: relative strength ranked backwards
+ * (-0.75 across years), so did the state, the 21- and 63-day rate of change,
+ * and the distance to the trigger. Feeding those to an additive model does not
+ * cancel them out; it buries the two or three that mean something under nine
+ * that do not, which is why a model fitted on all twelve came out at 1.8
+ * standard errors where 2 is the bar.
+ *
+ * What survives is here. None of them is individually decisive either — the
+ * best reaches 1.6 SE across years — but together they split the population two
+ * ways in six years of eight at 4.1 SE, which is the one claim this scale
+ * makes.
+ *
+ * Anything added here has to earn its place the same way. A factor that only
+ * separates in-sample makes the model worse, not richer.
+ */
+/**
+ * Categories the model must have seen before it will rate a row, even though
+ * it no longer scores them.
+ *
+ * Dropping `setup` and `state` from FACTORS was right — walked forward they
+ * order nothing — but it silently took a safety property with them. Pocket
+ * Pivot produced 0 of 15,628 backtested trades once, and the app rated a live
+ * Pocket Pivot breakout anyway, because a missing bucket simply added no lift.
+ * Refusing to rate what has never been observed is a question about coverage,
+ * not about scoring, so it outlived the factors that used to carry it.
+ */
+export const COVERAGE = [
   { key: 'setup', path: 'setup', kind: 'cat' },
   { key: 'state', path: 'state', kind: 'cat' },
-  { key: 'regime', path: 'regime', kind: 'cat' },
-  { key: 'adr', path: 'features.adr', kind: 'num', bins: 6 },
-  { key: 'rsRank', path: 'features.rsRank', kind: 'num', bins: 5 },
+];
+
+export const FACTORS = [
+  { key: 'aboveLowPct', path: 'features.aboveLowPct', kind: 'num', bins: 5 },
   { key: 'riskPct', path: 'features.riskPct', kind: 'num', bins: 5 },
   { key: 'volDryUp', path: 'features.volDryUp', kind: 'num', bins: 5 },
   { key: 'distHighPct', path: 'features.distHighPct', kind: 'num', bins: 5 },
-  { key: 'trendTemplate', path: 'features.trendTemplateCount', kind: 'num', bins: 4 },
-  { key: 'dollarVol', path: 'features.dollarVol', kind: 'num', bins: 5, log: true },
-  { key: 'upDownVol', path: 'features.upDownVol', kind: 'num', bins: 4 },
-  { key: 'volRatio', path: 'features.volRatio', kind: 'num', bins: 4 },
 ];
 
 const SHRINK_K = 150; // trades needed before a bucket keeps half its lift
@@ -220,8 +249,16 @@ export function fitModel(trades, opts = {}) {
   // Star bands. The cuts start as quantiles of the FIT prediction distribution,
   // then adjacent bands are merged on SELECT until each surviving boundary
   // separates outcomes by more than the noise around them — see mergeBands.
+  // One boundary, at the median of the fit predictions.
+  //
+  // Four were proposed and then merged down by mergeBands, which is the right
+  // machinery pointed at the wrong starting point: on nine years of walked-
+  // forward data no ranking resolves five bands at all, so proposing five was
+  // asking the merge step to rescue a scale that never existed. Proposing the
+  // split the evidence supports, and letting mergeBands delete even that when
+  // it fails its own noise test, is the same discipline aimed correctly.
   const fitPreds = fit.map(P).sort((a, b) => a - b);
-  const rawCuts = [0.2, 0.4, 0.6, 0.8].map((q) => round(fitPreds[Math.floor(fitPreds.length * q)], 4));
+  const rawCuts = [round(fitPreds[Math.floor(fitPreds.length * 0.5)], 4)];
   const banding = mergeBands(select, P, rawCuts);
   const starCuts = banding.cuts;
 
@@ -236,16 +273,31 @@ export function fitModel(trades, opts = {}) {
   const trend = quintileTrend(selQuintiles);
   const bandsUsable = banding.bands >= 2;
 
-  const passesSelect =
-    sepInSE >= MIN_SEPARATION_SE && trend >= MIN_TREND && selMonotonic && bandsUsable && !alphaAtBoundary;
+  // The gate that actually decides. `sepInSE` is still measured and reported,
+  // but it is one window and this is eight — and the difference is not academic:
+  // a ranking clearing 5 SE on a single split reversed the very next quarter.
+  // `usable` rather than the raw log: censored trades and the ones inside the
+  // data edge distort the newest year most, which is the year that matters.
+  // Always two bands — the walk-forward asks whether a two-way split survives,
+  // which is a question about the method, not about how many bands mergeBands
+  // happened to leave standing on this particular sample.
+  const wf = walkForward(usable, 2);
+  const wfHolds = Boolean(wf) && wf.positive >= wf.years - 2 && wf.tAcrossYears >= MIN_SEPARATION_SE;
+
+  const passesSelect = wfHolds && selMonotonic && bandsUsable && !alphaAtBoundary;
   const reportContradicts = repSep <= 0 || !monotonic;
   const adopt = passesSelect && !reportContradicts;
 
   const strength = !adopt ? 'none' : repSep >= 0.15 ? 'strong' : repSep >= 0.06 ? 'moderate' : 'weak';
 
   const why = [];
-  if (sepInSE < MIN_SEPARATION_SE) why.push(`separation is ${round(sepInSE, 1)} SE, needs ${MIN_SEPARATION_SE}`);
-  if (trend < MIN_TREND) why.push(`quintile trend ${round(trend, 2)} below ${MIN_TREND}`);
+  if (!wf) why.push('not enough years to walk the ranking forward');
+  else if (!wfHolds) {
+    why.push(
+      `walked forward it held in ${wf.positive} of ${wf.years} years at ${wf.tAcrossYears} SE across them ` +
+      `(needs ${MIN_SEPARATION_SE} SE and at most two losing years)`,
+    );
+  }
   if (!selMonotonic) why.push('star bands are not monotonic on the selection split');
   if (!bandsUsable) why.push('no two bands separate by more than their own noise');
   if (alphaAtBoundary) why.push(`damping settled on the edge of the grid (${bestAlpha})`);
@@ -284,6 +336,8 @@ export function fitModel(trades, opts = {}) {
       selectSeparation: round(selSep, 3),
       selectSeparationSE: round(selSepSE, 3),
       selectSeparationInSE: round(sepInSE, 2),
+      walkForward: wf,
+      quintileTrend: round(trend, 2),
       holdoutSeparation: round(repSep, 3),
       selectQuintiles: selQuintiles,
       holdoutQuintiles: repQuintiles,
@@ -311,6 +365,61 @@ export function fitModel(trades, opts = {}) {
  * distinction the data supports, and the boundary between them is dropped. The
  * number of bands that survive is reported rather than assumed.
  */
+/**
+ * Grade the method a year at a time, always fitting on the past.
+ *
+ * The three-way split asks one question once: did the ordering survive the
+ * chunk after the one it was fitted on? That is a single draw, and a single
+ * draw is exactly how a rating fitted on 2023-2026 came out at 5.1 standard
+ * errors and then inverted the quarter after. Ask it every year instead — fit
+ * on every trade that entered before year Y, grade the trades that entered
+ * during Y, repeat — and one measurement becomes eight. A factor that worked in
+ * one market can no longer carry the verdict.
+ *
+ * `alpha` is deliberately absent: it is a positive scalar, and multiplying a
+ * prediction by one cannot reorder anything, so the ranking this measures is
+ * the same ranking at any damping.
+ *
+ * @returns {{years:number, positive:number, meanSpread:number, tAcrossYears:number}|null}
+ */
+function walkForward(trades, bands) {
+  const yearOf = (t) => new Date(t.entryDay * 86400000).getUTCFullYear();
+  const sorted = [...trades].sort((a, b) => a.entryDay - b.entryDay);
+  const years = [...new Set(sorted.map(yearOf))].sort((a, b) => a - b);
+
+  const spreads = [];
+  for (const y of years) {
+    const train = sorted.filter((t) => yearOf(t) < y);
+    const test = sorted.filter((t) => yearOf(t) === y);
+    if (train.length < MIN_TRADES * 4 || test.length < MIN_TRADES) continue;
+
+    const edges = buildEdges(train);
+    const table = buildTable(train, edges);
+    const scored = test
+      .map((t) => ({ t, p: predict(t, table, edges, 1) }))
+      .filter((x) => Number.isFinite(x.p))
+      .sort((a, b) => a.p - b.p);
+
+    const per = Math.floor(scored.length / bands);
+    if (per < 60) continue;
+    const bot = scored.slice(0, per).map((x) => x.t.r);
+    const top = scored.slice(-per).map((x) => x.t.r);
+    spreads.push(mean(top) - mean(bot));
+  }
+
+  if (spreads.length < 4) return null;
+  const m = mean(spreads);
+  const variance = spreads.reduce((s, x) => s + (x - m) ** 2, 0) / (spreads.length - 1);
+  const stderr = Math.sqrt(variance / spreads.length);
+  return {
+    years: spreads.length,
+    positive: spreads.filter((x) => x > 0).length,
+    meanSpread: round(m, 3),
+    tAcrossYears: round(stderr > 0 ? m / stderr : 0, 2),
+  };
+}
+
+
 function mergeBands(trades, predictFn, cuts) {
   let current = [...cuts];
   let merged = 0;
@@ -416,11 +525,10 @@ export function predictR(row, model) {
 export function uncoveredFactors(row, model) {
   if (!model?.table?.lifts) return [];
   const out = [];
-  for (const f of FACTORS) {
-    if (f.kind !== 'cat') continue; // numeric buckets are ranges and always land somewhere
+  for (const f of COVERAGE) {
     const bucket = bucketOf(row, f, model.edges);
     if (bucket == null) continue;
-    if (!Number.isFinite(model.table.lifts[f.key]?.[bucket])) out.push(`${f.key}=${bucket}`);
+    if (!(model.table.seen?.[f.key]?.[bucket] > 0)) out.push(`${f.key}=${bucket}`);
   }
   return out;
 }
@@ -435,16 +543,17 @@ export function uncoveredFactors(row, model) {
  * number.
  */
 function predict(row, table, edges, alpha) {
+  for (const f of COVERAGE) {
+    const bucket = bucketOf(row, f, edges);
+    if (bucket == null) continue;
+    if (!(table.seen?.[f.key]?.[bucket] > 0)) return null; // never observed — refuse rather than guess
+  }
   let lift = 0;
   for (const f of FACTORS) {
     const bucket = bucketOf(row, f, edges);
     if (bucket == null) continue;
     const l = table.lifts[f.key]?.[bucket];
-    if (Number.isFinite(l)) {
-      lift += l;
-    } else if (f.kind === 'cat') {
-      return null; // unmeasured category — refuse rather than guess
-    }
+    if (Number.isFinite(l)) lift += l;
   }
   return table.globalMean + alpha * lift;
 }
@@ -530,11 +639,25 @@ function buildTable(trades, edges) {
     }
     lifts[f.key] = out;
   }
-  return { globalMean, lifts };
+
+  // Observation counts for the coverage check. Separate from `lifts` because a
+  // category can be well observed and still contribute nothing to the score.
+  const seen = {};
+  for (const f of COVERAGE) {
+    const counts = {};
+    for (const t of trades) {
+      const b = bucketOf(t, f, edges);
+      if (b == null) continue;
+      counts[b] = (counts[b] ?? 0) + 1;
+    }
+    seen[f.key] = counts;
+  }
+
+  return { globalMean, lifts, seen };
 }
 
 function serializeTable(table) {
-  return { globalMean: round(table.globalMean, 5), lifts: table.lifts };
+  return { globalMean: round(table.globalMean, 5), lifts: table.lifts, seen: table.seen };
 }
 
 /**

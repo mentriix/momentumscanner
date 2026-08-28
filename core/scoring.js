@@ -17,6 +17,7 @@ import { paths } from './config.js';
 import { ramp, clamp, round } from './util.js';
 import { trendTemplate, TREND_TEMPLATE_SIZE } from './indicators.js';
 import { STATE } from './patterns/common.js';
+import { RATING_BANDS } from './ratings.js';
 import { predictR, starsForR, explain, uncoveredFactors } from './backtest/model.js';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -190,43 +191,39 @@ export function scoreSetup({ s, ind, i, setup, rsRank = 50, regimeScore = 50, we
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * The star scale. Works out of the box; nothing has to be calibrated first.
+ * The rating scale. Works out of the box; nothing has to be calibrated first.
  *
- * Measured on the population the table actually shows — after the shipped
- * filters and after one-row-per-symbol — pooled over 40 sessions of the stored
- * history: 6,566 rows, quintiles at 54.1 / 58.1 / 62.0 / 66.0, which put a
- * fifth of rows in each band.
+ * One cut, so two bands, and that number is a measurement rather than a
+ * preference — see RATING_LABEL below for what nine years of walk-forward
+ * testing said about five.
  *
- * Re-measured after the state classifier tightened. Requiring a close through
- * the pivot moved a lot of rows out of TRIGGERED, and TRIGGERED scores full
- * marks on proximity, so the whole distribution shifted down and the old cuts
- * left 28% of rows on one star. Any change to what the detectors emit or what
- * the filters keep moves this scale, and it has to be re-measured when it does.
+ * Three successive sets of five cuts were tried here and the fault was never
+ * where they sat. [42, 54, 65, 76] needed 76 for the top band, which 0.1% of
+ * signals reach. [42, 52, 57, 63] was measured across every setup the detectors
+ * emit rather than the ones that survive the filters, so the bottom bands were
+ * unreachable and 58% of a scan came out at the top. [54, 58, 62, 66] split the
+ * right population evenly and still ordered nothing, because evenly spread is
+ * not the same as meaningful. Each fix moved the numbers and left the real
+ * problem alone.
  *
- * Getting that population right is the whole difficulty, and two earlier sets
- * of cuts got it wrong in opposite directions.
+ * The cut sits at the median of the population that reaches the table, measured
+ * on the shipped filters after one-row-per-symbol and pooled over 58 sessions
+ * of the stored history: 13,046 rows, p10 52.2, median 60.7, p90 72.5.
  *
- * [42, 54, 65, 76] was never checked against any distribution. Five stars
- * needed 76, which 0.1% of signals reach; the scale had no top half and the
- * scanner looked like it had stopped finding good setups.
+ * Measure it with the rating filter off. The first attempt pooled sessions that
+ * were still being filtered by a saved minimum rating, so only high scorers
+ * reached the sample and the cut came out ten points too high — which put the
+ * whole of a typical day in the top band. It is a ranking and makes no
+ * claim about return; a validated model supplies that when one exists.
+ * Uncalibrated ratings are drawn muted, so which one is on screen is visible
+ * without hovering.
  *
- * [42, 52, 57, 63] was measured, but on every setup the detectors emit rather
- * than on the ones that survive to the screen. The default filters — ADR >= 2,
- * $2M a day, price >= 3, risk <= 12% — remove the low-scoring end wholesale, so
- * the visible population never scores below 52. One and two stars were
- * unreachable by construction and 58% of a typical scan came out at five.
- *
- * A star is a ranking: where a setup sits among everything that reaches the
- * table. The scale is fixed on purpose, so five stars means the same thing
- * every day and a strong market genuinely produces more of them than a weak
- * one. Loosening the filters lets weaker rows in, and they correctly rate one
- * and two stars — the scale does not move under them.
- *
- * If a backtest ever produces bands that separate outcomes out of sample, those
- * take over and the stars gain a measured expectancy on top of the ranking.
- * That is a bonus, not a prerequisite.
+ * Any change to what the detectors emit or what the filters keep moves this
+ * population, and the cut has to be re-measured when it does.
  */
-export const DEFAULT_STAR_CUTS = [54, 58, 62, 66];
+export const DEFAULT_STAR_CUTS = [60.7];
+
+export { RATING_LABEL, RATING_BANDS } from './ratings.js';
 
 let _cal = null;
 let _calLoadedAt = 0;
@@ -261,7 +258,7 @@ export function clearCalibrationCache() {
 }
 
 /**
- * Map a setup to 1-5 stars.
+ * Rate a setup: 2 for Preferred, 1 for Standard, null when unmeasurable.
  *
  * Preference order:
  *   1. the evidence model, when one passed out-of-sample validation — stars are

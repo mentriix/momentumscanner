@@ -11,6 +11,7 @@
  * stops a half-typed "150" from firing a scan on the way to "1500000".
  */
 
+import { RATING_LABEL, RATING_BANDS } from '../core/ratings';
 import { useEffect, useRef, useState } from 'react';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -511,34 +512,32 @@ export function Segmented({ label, options, value, onChange, multi = false }) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /** Click a star to set the minimum rating. Clicking the current value clears to 1. */
+/**
+ * Minimum rating filter.
+ *
+ * A two-way toggle rather than a row of five stars, because the scale behind it
+ * is a two-way split — offering five levels of "minimum" implies four
+ * distinctions the data cannot make. `value` stays numeric so the filter, the
+ * backtest rules and the stored preferences keep their existing contract.
+ */
 export function StarPicker({ label, value, onChange }) {
-  const [hover, setHover] = useState(0);
-  const shown = hover || value;
-
   return (
     <div className="f">
       <span className="lbl">{label}</span>
-      <div className="box" onMouseLeave={() => setHover(0)}>
-        {[1, 2, 3, 4, 5].map((n) => (
+      <div className="box">
+        {[1, RATING_BANDS].map((n) => (
           <button
             key={n}
             type="button"
-            className={`st ${n <= shown ? 'on' : ''}`}
-            onMouseEnter={() => setHover(n)}
-            onClick={() => onChange(value === n ? 1 : n)}
-            aria-label={`Minimum ${n} stars`}
-            data-tip={`Show setups rated ${n} stars or better`}
+            // Exactly one option reads as active. `value >= n` lit both, so
+            // "All" stayed highlighted while only the top band was showing.
+            className={`opt ${(value >= RATING_BANDS ? RATING_BANDS : 1) === n ? 'on' : ''}`}
+            onClick={() => onChange(n)}
+            aria-pressed={(value >= RATING_BANDS ? RATING_BANDS : 1) === n}
+            data-tip={n === 1 ? 'Show every rated setup' : `Show only ${RATING_LABEL[n]} setups`}
             data-tip-below=""
           >
-            <svg width="14" height="14" viewBox="0 0 24 24">
-              <path
-                d="M12 2.5l2.9 6.1 6.6.9-4.8 4.6 1.2 6.6L12 17.6 6.1 20.7l1.2-6.6L2.5 9.5l6.6-.9z"
-                fill={n <= shown ? 'currentColor' : 'none'}
-                stroke="currentColor"
-                strokeWidth={n <= shown ? 0 : 1.7}
-                strokeLinejoin="round"
-              />
-            </svg>
+            {n === 1 ? 'All' : RATING_LABEL[n]}
           </button>
         ))}
       </div>
@@ -559,9 +558,9 @@ export function StarPicker({ label, value, onChange }) {
         .box {
           display: flex;
           align-items: center;
-          gap: 1px;
+          gap: 2px;
           height: 32px;
-          padding: 0 7px 0 5px;
+          padding: 0 4px;
           background: var(--s2);
           border: 1px solid var(--b1);
           border-radius: 7px;
@@ -570,25 +569,26 @@ export function StarPicker({ label, value, onChange }) {
         .box:hover {
           border-color: var(--b2);
         }
-        .st {
-          display: grid;
-          place-items: center;
-          width: 20px;
+        .opt {
           height: 24px;
-          padding: 0;
+          padding: 0 9px;
           background: none;
           border: none;
+          border-radius: 5px;
           cursor: pointer;
           color: var(--fg-3);
-          opacity: 0.5;
-          transition: color 0.11s, opacity 0.11s, transform 0.11s;
+          font-size: 0.7rem;
+          font-weight: 600;
+          letter-spacing: 0.03em;
+          white-space: nowrap;
+          transition: color 0.11s, background 0.11s;
         }
-        .st.on {
-          color: var(--star);
-          opacity: 1;
+        .opt.on {
+          color: var(--fg);
+          background: var(--s4);
         }
-        .st:hover {
-          transform: translateY(-1px);
+        .opt:hover {
+          color: var(--fg);
         }
       `}</style>
     </div>

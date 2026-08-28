@@ -10,6 +10,7 @@
  * claim something it cannot support".
  */
 
+import { RATING_BANDS } from '../core/ratings.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fitModel, predictR, uncoveredFactors, starsForR } from '../core/backtest/model.js';
@@ -28,15 +29,26 @@ function rng(seed) {
 
 /**
  * `n` trades over `days` sessions.
- * `signal` scales how much `adr` really moves the outcome; 0 is pure noise.
+ * `signal` scales how much the scored factors really move the outcome; 0 is
+ * pure noise.
  */
-function makeTrades({ n = 3000, days = 700, signal = 0, seed = 7, setups = ['VCP', 'FLAT_BASE'], noise = 1 } = {}) {
+function makeTrades({ n = 3000, days = 2600, signal = 0, seed = 7, setups = ['VCP', 'FLAT_BASE'], noise = 1 } = {}) {
   const rand = rng(seed);
   const out = [];
   for (let i = 0; i < n; i++) {
+    // Seven years, not two. Adoption is decided by walking the ranking forward
+    // one year at a time, so a fixture confined to a couple of years cannot
+    // produce the evidence the model is now asked for — and a synthetic edge
+    // that spans no time is not a test of a method built to survive time.
     const entryDay = 20000 + Math.floor(rand() * days);
     const adr = 1 + rand() * 9;
-    const r = (adr - 5.5) * signal + (rand() - 0.45) * 2 * noise;
+    // The signal rides on the factors the model actually scores. It used to
+    // ride on ADR alone, which walked forward against nine years of real trades
+    // ordered nothing and was dropped — leaving every "a real edge is adopted"
+    // test asserting that the model finds a signal it no longer looks at.
+    const aboveLowPct = 10 + rand() * 190;
+    const riskPct = 4 + rand() * 6;
+    const r = ((aboveLowPct - 105) / 95 + (riskPct - 7) / 3) * signal + (rand() - 0.45) * 2 * noise;
     out.push({
       symbol: `S${i % 200}`,
       setup: setups[i % setups.length],
@@ -48,7 +60,7 @@ function makeTrades({ n = 3000, days = 700, signal = 0, seed = 7, setups = ['VCP
       r,
       score: 50,
       features: {
-        adr, rsRank: 50 + rand() * 40, riskPct: 4 + rand() * 6, volDryUp: 0.5 + rand(),
+        adr, aboveLowPct, riskPct, rsRank: 50 + rand() * 40, volDryUp: 0.5 + rand(),
         distHighPct: -rand() * 20, trendTemplateCount: Math.floor(rand() * 9),
         dollarVol: 1e6 + rand() * 5e7, upDownVol: 0.7 + rand(), volRatio: 0.8 + rand(),
       },
@@ -134,7 +146,7 @@ test('a setup the model never saw returns null, not the global mean', () => {
 
   const seen = {
     setup: 'VCP', state: 'IMMINENT', regime: 'RISK_ON',
-    features: { adr: 8, rsRank: 90, riskPct: 5, volDryUp: 0.7, distHighPct: -3, trendTemplateCount: 8, dollarVol: 2e7, upDownVol: 1.5, volRatio: 1.2 },
+    features: { adr: 8, aboveLowPct: 150, rsRank: 90, riskPct: 5, volDryUp: 0.7, distHighPct: -3, trendTemplateCount: 8, dollarVol: 2e7, upDownVol: 1.5, volRatio: 1.2 },
   };
   const unseen = { ...seen, setup: 'POCKET_PIVOT' };
 
@@ -148,7 +160,7 @@ test('an unseen state is caught the same way as an unseen setup', () => {
   const model = fitModel(makeTrades({ n: 4000, signal: 0.25, setups: ['VCP'] }));
   const row = {
     setup: 'VCP', state: 'EXTENDED', regime: 'RISK_ON',
-    features: { adr: 8, rsRank: 90, riskPct: 5, volDryUp: 0.7, distHighPct: -3, trendTemplateCount: 8, dollarVol: 2e7, upDownVol: 1.5, volRatio: 1.2 },
+    features: { adr: 8, aboveLowPct: 150, rsRank: 90, riskPct: 5, volDryUp: 0.7, distHighPct: -3, trendTemplateCount: 8, dollarVol: 2e7, upDownVol: 1.5, volRatio: 1.2 },
   };
   assert.deepEqual(uncoveredFactors(row, model), ['state=EXTENDED']);
   assert.equal(predictR(row, model), null);
@@ -158,7 +170,7 @@ test('an unseen NUMERIC value still rates — a range covers it, a category does
   const model = fitModel(makeTrades({ n: 4000, signal: 0.25 }));
   const row = {
     setup: 'VCP', state: 'IMMINENT', regime: 'RISK_ON',
-    features: { adr: 9999, rsRank: 90, riskPct: 5, volDryUp: 0.7, distHighPct: -3, trendTemplateCount: 8, dollarVol: 2e7, upDownVol: 1.5, volRatio: 1.2 },
+    features: { adr: 9999, aboveLowPct: 150, rsRank: 90, riskPct: 5, volDryUp: 0.7, distHighPct: -3, trendTemplateCount: 8, dollarVol: 2e7, upDownVol: 1.5, volRatio: 1.2 },
   };
   assert.ok(Number.isFinite(predictR(row, model)), 'an extreme ADR falls in the top bucket, which was measured');
 });
@@ -240,12 +252,15 @@ test('a model whose star bands are out of order is not adopted', () => {
 
 // ── F9: the scale is no finer than the evidence ────────────────────────────
 
-test('bands merge when the data cannot tell them apart', () => {
+test('the band collapses when the data cannot tell the two apart', () => {
   const m = fitModel(makeTrades({ n: 4000, signal: 0.02, noise: 2, seed: 31 }));
   if (!m.ok) return;
-  assert.ok(m.bands <= 5);
+  assert.ok(m.bands <= RATING_BANDS, `${m.bands} bands from a ${RATING_BANDS}-band scale`);
   assert.equal(m.starCuts.length, m.bands - 1, 'cut count must match the band count');
-  if (m.bands < 5) assert.ok(m.bandMerges > 0, 'a reduced band count must record the merges that produced it');
+  if (m.bands < RATING_BANDS) {
+    assert.equal(m.bandMerges, 1, 'the single boundary was dropped, so exactly one merge happened');
+    assert.equal(m.adopt, false, 'a scale with one band rates nothing and must not be adopted');
+  }
 });
 
 test('every surviving boundary separates its neighbours by more than their noise', () => {

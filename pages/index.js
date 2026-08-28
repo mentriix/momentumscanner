@@ -11,7 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Shell from '../components/Shell';
 import SymbolPanel from '../components/SymbolPanel';
 import {
-  Stars, StatePill, SetupPill, RegimePill, Progress, Empty, TrendCount, DataFlags,
+  Rating, StatePill, SetupPill, RegimePill, Progress, Empty, TrendCount, DataFlags,
 } from '../components/bits';
 import { api, fmt, useBridge, onProgress, SETUP_LABEL } from '../ui/api';
 import {
@@ -27,6 +27,7 @@ import {
 import { loadPrefs, savePrefs, putScan, getScan, lastScan, initPrefs, storeStamp } from '../ui/prefs';
 
 import { ALL_SETUPS, ALL_STATES, defaultFilters } from '../core/filters.js';
+import { RATING_LABEL } from '../core/ratings';
 
 const DEFAULTS = defaultFilters();
 
@@ -352,7 +353,7 @@ export default function ScannerPage() {
                               <StatePill state={r.state} />
                             </td>
                             <td>
-                              <Stars n={r.stars} source={r.starSource} expectedR={r.expectedR} />
+                              <Rating n={r.stars} source={r.starSource} expectedR={r.expectedR} />
                             </td>
                             <td>
                               <TrendCount row={r} />
@@ -741,7 +742,7 @@ function Toggle({ label, checked, onChange, hint }) {
 
 function exportCSV(rows) {
   const head = [
-    'Symbol', 'Name', 'Setup', 'AlsoSetups', 'State', 'Stars', 'Score', 'Trend', 'Price', 'Chg%',
+    'Symbol', 'Name', 'Setup', 'AlsoSetups', 'State', 'Rating', 'Score', 'Trend', 'Price', 'Chg%',
     'Trigger', 'ToTrigger%', 'Stop', 'Risk%', 'RR', 'Target3R', 'RS', 'ADR%', 'DollarVol', 'VsHigh%',
     'PriceBasis', 'BarLagDays', 'Notes',
   ];
@@ -752,7 +753,7 @@ function exportCSV(rows) {
       r.setup,
       `"${(r.alsoSetups ?? []).join('; ')}"`,
       r.state,
-      r.stars,
+      RATING_LABEL[r.stars] ?? '',
       r.score,
       `${r.trendTemplate}/${r.features?.trendTemplateSize ?? 8}`,
       r.price,

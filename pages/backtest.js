@@ -9,7 +9,7 @@
 
 import { useEffect, useState } from 'react';
 import Shell from '../components/Shell';
-import { Stat, Progress, Empty, Stars } from '../components/bits';
+import { Stat, Progress, Empty, Rating } from '../components/bits';
 import { api, fmt, useBridge, onProgress, SETUP_LABEL } from '../ui/api';
 import { NumField, Segmented, SelectField, compactNumber, parseCompact } from '../components/controls';
 
@@ -399,7 +399,7 @@ function Breakdown({ title, data, labelMap, starKeys }) {
             return (
               <tr key={k}>
                 <td className="left">
-                  {starKeys ? <Stars n={Number(k)} source="model" size={11} /> : labelMap?.[k] ?? k.replace('_', ' ')}
+                  {starKeys ? <Rating n={Number(k)} source="model" /> : labelMap?.[k] ?? k.replace('_', ' ')}
                 </td>
                 <td className="mono muted">{a.trades}</td>
                 <td className="mono">{a.winRate}%</td>
@@ -502,12 +502,12 @@ function CalibrationReport({ calib }) {
                 </tr>
               </thead>
               <tbody>
-                {[5, 4, 3, 2, 1].map((k) => {
+                {Object.keys(m.starStats).map(Number).sort((a, b) => b - a).map((k) => {
                   const a = m.starStats[k];
                   return (
                     <tr key={k}>
                       <td className="left">
-                        <Stars n={k} source="model" size={12} />
+                        <Rating n={k} source="model" />
                       </td>
                       <td className="mono muted">{a.trades}</td>
                       <td className="mono">{a.winRate}%</td>

@@ -6,7 +6,7 @@
 
 import { useEffect, useState } from 'react';
 import Chart from './Chart';
-import { Stars, StatePill, SetupPill, Stat } from './bits';
+import { Rating, StatePill, SetupPill, Stat } from './bits';
 import { api, fmt, tradingViewUrl, SETUP_LABEL } from '../ui/api';
 
 export default function SymbolPanel({ symbol, row, onClose }) {
@@ -108,7 +108,7 @@ export default function SymbolPanel({ symbol, row, onClose }) {
                 <div className="shead">
                   <SetupPill setup={chosen.type} />
                   <StatePill state={chosen.state} />
-                  <Stars n={chosen.stars} source={chosen.starSource} expectedR={chosen.expectedR} size={15} />
+                  <Rating n={chosen.stars} source={chosen.starSource} expectedR={chosen.expectedR} />
                   <span className="score mono">score {chosen.score}</span>
                 </div>
 

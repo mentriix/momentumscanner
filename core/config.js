@@ -13,6 +13,7 @@
  * In Electron the root is app.getPath('userData'); headless (CLI) it is ./data.
  */
 
+import { RATING_BANDS } from './ratings.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -105,6 +106,15 @@ export function getSettings() {
   _settings = read.value
     ? deepMerge(structuredClone(DEFAULT_SETTINGS), read.value)
     : structuredClone(DEFAULT_SETTINGS);
+
+  // A minimum rating saved under the old five-band scale — a 3, 4 or 5 — asks
+  // for something the scale no longer offers. Left alone it either empties the
+  // table or quietly means the top band while the control shows otherwise, so
+  // it is folded onto the nearest thing that still exists: anything above the
+  // bottom band meant "be selective", and the top band is what that is now.
+  const saved = _settings.scan?.minStars;
+  if (Number.isFinite(saved) && saved > RATING_BANDS) _settings.scan.minStars = RATING_BANDS;
+
   return _settings;
 }
 

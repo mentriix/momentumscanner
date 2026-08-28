@@ -40,7 +40,7 @@ fs.rmSync(file, { force: true });
 console.log('empty start      :', JSON.stringify(await call('getPrefs')));
 
 const written = {
-  scanner: { minADR: 7.5, minRS: 88, minStars: 4 },
+  scanner: { minADR: 7.5, minRS: 88, minStars: 2 },
   chart: { range: '6M', hidden: ['ma200'] },
 };
 await call('putPrefs', written);

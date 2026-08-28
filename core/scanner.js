@@ -13,6 +13,7 @@
 import { loadDataset, getRegime, indicatorsFor, rsRanksAt, latestDay, lastIndexAtOrBefore } from './dataset.js';
 import { detectAll, DETECTOR_IDS, resetDetectorErrors, detectorErrorSummary } from './patterns/detectors.js';
 import { STATE } from './patterns/common.js';
+import { RATING_BANDS } from './ratings.js';
 import { scoreSetup, starsFor, starStats, isCalibrated, explainStars } from './scoring.js';
 import { describeRegime } from './regime.js';
 import { getSettings } from './config.js';
@@ -84,7 +85,9 @@ export function runScan(opts = {}) {
   const minDV = cfg.minDollarVolume ?? 0;
   const minADR = cfg.minADR ?? 0;
   const minRS = cfg.minRS ?? 0;
-  const minStars = cfg.minStars ?? 1;
+  // A preference saved under the old five-band scale can still hold a 4 or a 5.
+  // Left alone that silently empties the table, since nothing rates above 2 now.
+  const minStars = Math.min(cfg.minStars ?? 1, RATING_BANDS);
   const maxRisk = cfg.maxRiskPct > 0 ? cfg.maxRiskPct : Infinity;
 
   const rows = [];
