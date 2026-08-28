@@ -30,6 +30,8 @@ import {
   ADJ,
   ADJ_LABEL,
   truncateAfter,
+  storeGeneration,
+  bumpStoreGeneration,
 } from './store.js';
 import { getSettings, paths, writeJsonAtomic, readJsonSafe } from './config.js';
 import { toEpochDay, pool, sleep } from './util.js';
@@ -101,6 +103,9 @@ export function readMeta() {
 
 export function writeMeta(meta) {
   try {
+    // Counts and timestamps in the summary come from here, not only from the
+    // bar files, so this has to age the cache too.
+    bumpStoreGeneration();
     writeJsonAtomic(paths.meta, meta, { pretty: false });
   } catch (err) {
     console.warn('[sync] meta write failed:', err.message);
@@ -545,7 +550,13 @@ export function pruneStore(keepSymbols, { maxFraction = 0.5 } = {}) {
 }
 
 /** Everything the UI needs to describe the local store. */
+/** Memoised against the store's write counter — see storeGeneration. */
+let statusCache = null;
+
 export function storeStatus() {
+  const generation = storeGeneration();
+  if (statusCache?.generation === generation) return statusCache.value;
+
   const meta = readMeta();
   const headers = readHeaders();
   const size = storeSize();
@@ -568,7 +579,7 @@ export function storeStatus() {
     byMode[ADJ_LABEL[mode] ?? mode] = (byMode[ADJ_LABEL[mode] ?? mode] ?? 0) + 1;
   }
 
-  return {
+  const value = {
     symbols: headers.size,
     totalBars,
     bytes: size.bytes,
@@ -585,6 +596,9 @@ export function storeStatus() {
     lastFullSync: meta.lastFullSync ?? 0,
     selected: meta.selected?.length ?? 0,
   };
+
+  statusCache = { generation, value };
+  return value;
 }
 
 /**

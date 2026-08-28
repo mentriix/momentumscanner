@@ -364,7 +364,31 @@ export function decode(buf, symbol = '') {
 // Disk I/O
 // ─────────────────────────────────────────────────────────────────────────────
 
+/**
+ * Counter bumped by every write to the store.
+ *
+ * Summarising the store means opening the header of every file — 3,232 of them
+ * on a full store. That is around a hundred milliseconds with a warm OS cache
+ * and seconds without one, and on Windows every open also goes past the virus
+ * scanner. The Data screen waits on that single answer before it can draw any
+ * of its panels, so it appeared to load in slow motion.
+ *
+ * A summary can therefore be cached, but only if there is something honest to
+ * invalidate it with. The only thing that can change it is a write, and every
+ * write goes through this module, so the counter lives here rather than in a
+ * caller that could forget.
+ */
+let generation = 0;
+
+export const storeGeneration = () => generation;
+
+/** For writes that do not go through writeSeries — the metadata file. */
+export const bumpStoreGeneration = () => {
+  generation++;
+};
+
 export function writeSeries(s) {
+  generation++;
   const file = paths.bar(s.symbol);
   const tmp = file + '.tmp';
   // Write, flush to the platter, then swap. The rename is atomic on its own,
@@ -399,6 +423,7 @@ export function hasSeries(symbol) {
 
 export function deleteSeries(symbol) {
   try {
+    generation++;
     fs.unlinkSync(paths.bar(symbol));
     return true;
   } catch {

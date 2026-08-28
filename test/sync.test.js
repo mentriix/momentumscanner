@@ -167,3 +167,33 @@ test('a bar from a session still trading is dropped, not stored', async () => {
   assert.equal(truncateAfter(cut, day('2026-08-27')), cut);
   assert.equal(truncateAfter(cut, day('2026-09-30')), cut);
 });
+
+test('the store summary is cached, and a write ages it', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'status-'));
+  setDataRoot(dir);
+
+  const { storeStatus } = await import('../core/sync.js');
+  const { seriesFromRows, writeSeries, deleteSeries, ADJ } = await import('../core/store.js');
+
+  const bars = (symbol, n) =>
+    seriesFromRows(
+      symbol,
+      Array.from({ length: n }, (_, k) => ({ t: 20000 + k, o: 10, h: 11, l: 9, c: 10, v: 100, ac: 10 })),
+      ADJ.SPLIT_DIV,
+      0,
+    );
+
+  writeSeries(bars('AAA', 5));
+  const first = storeStatus();
+  assert.equal(first.symbols, 1);
+  // Same object identity: the header walk did not run again.
+  assert.equal(storeStatus(), first);
+
+  writeSeries(bars('BBB', 5));
+  const second = storeStatus();
+  assert.notEqual(second, first, 'a write must not be served from the cache');
+  assert.equal(second.symbols, 2);
+
+  deleteSeries('BBB');
+  assert.equal(storeStatus().symbols, 1, 'a delete must not be served from the cache either');
+});
