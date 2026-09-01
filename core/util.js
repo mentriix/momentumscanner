@@ -74,6 +74,20 @@ export function chunk(arr, size) {
 }
 
 /**
+ * How long the server itself said to wait, in ms, or null when it did not say.
+ * `Retry-After` is either a delay in seconds or an HTTP date; both are capped,
+ * because a provider asking for an hour is not a wait a sync can honour.
+ */
+function retryAfterMs(resp) {
+  const raw = resp.headers?.get?.('retry-after');
+  if (!raw) return null;
+  const secs = Number(raw);
+  const ms = Number.isFinite(secs) ? secs * 1000 : Date.parse(raw) - Date.now();
+  if (!Number.isFinite(ms) || ms <= 0) return null;
+  return Math.min(ms, 30_000);
+}
+
+/**
  * fetch with a timeout and bounded retries on network errors / 429 / 5xx.
  * Returns the Response, or throws after the final attempt.
  */
@@ -85,7 +99,12 @@ export async function fetchRetry(url, opts = {}, { retries = 2, timeoutMs = 15_0
       if (resp.status === 429 || resp.status >= 500) {
         lastErr = new Error(`HTTP ${resp.status}`);
         if (attempt < retries) {
-          await sleep(backoffMs * 2 ** attempt);
+          // A rate limit is not a flaky connection. Retrying it 600ms later
+          // just spends another request on the same refusal, and six of those
+          // in a row is what benches the provider and strands the rest of the
+          // sync. Wait what the server asks for, or seconds rather than
+          // milliseconds when it does not say.
+          await sleep(retryAfterMs(resp) ?? (resp.status === 429 ? 2500 : backoffMs) * 2 ** attempt);
           continue;
         }
       }

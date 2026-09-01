@@ -197,3 +197,58 @@ test('the store summary is cached, and a write ages it', async () => {
   deleteSeries('BBB');
   assert.equal(storeStatus().symbols, 1, 'a delete must not be served from the cache either');
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Provider benching
+//
+// The bench used to be permanent: six consecutive failures took a provider out
+// for the life of the process, and `resetStrikes` was exported but never
+// called. On a universe-wide sync Yahoo reliably 429s part-way through, so
+// every symbol after that point failed instantly and the run reported success
+// with thousands of names left a session behind.
+// ─────────────────────────────────────────────────────────────────────────────
+
+test('a provider is benched only after the limit, and comes back on its own', async () => {
+  const { applyStrike, benchClear, BENCH_AT } = await import('../core/providers/index.js');
+
+  const s = { n: 0, until: 0, rounds: 0 };
+  const t = 1_000_000;
+
+  for (let k = 1; k < BENCH_AT; k++) {
+    applyStrike(s, t);
+    assert.equal(s.until, 0, `strike ${k} must not bench`);
+    assert.equal(benchClear(s, t), true);
+  }
+
+  applyStrike(s, t);
+  assert.ok(s.until > t, 'the limit-th strike benches');
+  assert.equal(s.n, 0, 'the counter restarts, so the next bench needs a fresh run of failures');
+  assert.equal(benchClear(s, t), false, 'still cooling');
+
+  const first = s.until - t;
+  assert.equal(benchClear(s, s.until), true, 'the cooldown expiring frees the provider');
+  assert.equal(s.until, 0);
+
+  // A provider that fails again earns a longer bench, not the same one — the
+  // point of keeping `rounds` across a clear.
+  for (let k = 0; k < BENCH_AT; k++) applyStrike(s, t);
+  assert.equal(s.until - t, first * 2, 'the second bench doubles');
+});
+
+test('the cooldown is capped, so a dead provider is still retried', async () => {
+  const { applyStrike, BENCH_AT } = await import('../core/providers/index.js');
+  const s = { n: 0, until: 0, rounds: 0 };
+  const t = 1_000_000;
+  for (let round = 0; round < 20; round++) {
+    for (let k = 0; k < BENCH_AT; k++) applyStrike(s, t);
+    s.until = 0;
+  }
+  for (let k = 0; k < BENCH_AT; k++) applyStrike(s, t);
+  assert.ok(s.until - t <= 10 * 60_000, 'never sits out longer than ten minutes');
+});
+
+test('benched() reports who is sitting out and for how long', async () => {
+  const providers = await import('../core/providers/index.js');
+  providers.resetStrikes();
+  assert.deepEqual(providers.benched(), [], 'a clean slate benches nobody');
+});

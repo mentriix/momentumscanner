@@ -25,17 +25,83 @@ export const PROVIDER_INFO = Object.values(REGISTRY).map((p) => ({
   adjustment: p.adjustment ?? ADJ.UNKNOWN,
 }));
 
-/** Consecutive-failure counters; a provider is benched at 6. */
+/**
+ * Consecutive-failure counters, and the clock a benched provider comes back on.
+ *
+ * A bench used to be permanent for the life of the process, and nothing ever
+ * called `resetStrikes` — so six consecutive 429s from Yahoo, which is what a
+ * few thousand history requests at concurrency 24 reliably produces, took the
+ * provider out until the app was restarted. With every provider benched,
+ * `daily` throws instantly for every symbol still in the queue, the sync burns
+ * through its remaining few thousand names in seconds, and reports success.
+ * Measured live: 2,403 of 3,380 symbols left sitting two sessions behind while
+ * the Data screen said "Sync complete".
+ *
+ * Throttling is temporary, so the bench has to be too. Each bench doubles the
+ * cooldown, and a single success clears the record — that turns a rate limit
+ * into a pause instead of an outage.
+ */
 const strikes = new Map();
-const BENCH_AT = 6;
+export const BENCH_AT = 6;
+const BENCH_MS = 45_000;
+const BENCH_MAX_MS = 10 * 60_000;
 
 export function resetStrikes() {
   strikes.clear();
 }
 
-function available(p) {
+/** Provider ids currently sitting out, with the seconds left on each. */
+export function benched(now = Date.now()) {
+  const out = [];
+  for (const [id, s] of strikes) {
+    if (s.until > now) out.push({ id, secondsLeft: Math.ceil((s.until - now) / 1000) });
+  }
+  return out;
+}
+
+function record(id) {
+  let s = strikes.get(id);
+  if (!s) {
+    s = { n: 0, until: 0, rounds: 0 };
+    strikes.set(id, s);
+  }
+  return s;
+}
+
+/**
+ * The bench state machine, as a pure function of the record and the clock, so
+ * the arithmetic can be tested without waiting out a real cooldown.
+ *
+ * Mutates and returns `s`: one more strike, and once the limit is reached a
+ * bench whose length doubles with every round the provider has already served.
+ */
+export function applyStrike(s, now) {
+  s.n++;
+  if (s.n < BENCH_AT) return s;
+  s.rounds++;
+  s.n = 0;
+  s.until = now + Math.min(BENCH_MS * 2 ** (s.rounds - 1), BENCH_MAX_MS);
+  return s;
+}
+
+/**
+ * Whether a benched provider may be tried again, clearing an expired bench.
+ *
+ * `rounds` deliberately survives: a provider that is still throttled when its
+ * cooldown ends earns a longer one, instead of being hammered every 45 seconds
+ * for the rest of the run.
+ */
+export function benchClear(s, now) {
+  if (!s || !s.until) return true;
+  if (now < s.until) return false;
+  s.until = 0;
+  s.n = 0;
+  return true;
+}
+
+function available(p, now = Date.now()) {
   if (!p) return false;
-  if ((strikes.get(p.id) ?? 0) >= BENCH_AT) return false;
+  if (!benchClear(strikes.get(p.id), now)) return false;
   if (p.needsKey && typeof p.configured === 'function' && !p.configured()) return false;
   return true;
 }
@@ -54,10 +120,11 @@ export function best(capability) {
 }
 
 function strike(p, err) {
-  const n = (strikes.get(p.id) ?? 0) + 1;
-  strikes.set(p.id, n);
-  if (n === BENCH_AT) {
-    console.warn(`[providers] benching ${p.id} after ${n} failures — last: ${err?.message}`);
+  const now = Date.now();
+  const before = record(p.id).until;
+  const s = applyStrike(record(p.id), now);
+  if (s.until !== before) {
+    console.warn(`[providers] benching ${p.id} for ${Math.round((s.until - now) / 1000)}s — last: ${err?.message}`);
   }
 }
 
@@ -83,7 +150,7 @@ export async function daily(symbol, range) {
     try {
       const rows = await p.daily(symbol, range);
       if (rows && rows.length) {
-        strikes.set(p.id, 0);
+        strikes.set(p.id, { n: 0, until: 0, rounds: 0 });
         return { rows, source: p.id, adjustment: p.adjustment ?? ADJ.UNKNOWN };
       }
       sawEmpty = true;
@@ -107,7 +174,7 @@ export async function dailyMany(symbols, range, opts) {
     try {
       const m = await p.dailyMany(symbols, { ...range, ...opts });
       if (m && m.size) {
-        strikes.set(p.id, 0);
+        strikes.set(p.id, { n: 0, until: 0, rounds: 0 });
         return { map: m, source: p.id, adjustment: p.adjustment ?? ADJ.UNKNOWN };
       }
     } catch (err) {
@@ -127,7 +194,7 @@ export async function quotes(symbols, opts) {
     try {
       const m = await p.quotes(missing, opts ?? {});
       for (const [k, v] of m) merged.set(k, v);
-      if (m.size) strikes.set(p.id, 0);
+      if (m.size) strikes.set(p.id, { n: 0, until: 0, rounds: 0 });
     } catch (err) {
       strike(p, err);
     }

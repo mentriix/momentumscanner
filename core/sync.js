@@ -39,6 +39,20 @@ import { toEpochDay, pool, sleep } from './util.js';
 const TODAY = () => toEpochDay(Date.now());
 
 /**
+ * How hard a sync tries to finish what it started.
+ *
+ * See the retry loop in syncHistory: the first pass is the one that gets rate
+ * limited, so the passes after it exist to pick the tail back up rather than to
+ * grind at a provider that is genuinely down.
+ */
+const RETRY_PASSES = 3;
+const RETRY_MIN_WAIT_MS = 4_000;
+const RETRY_THROTTLE_WAIT_MS = 45_000;
+const RETRY_MAX_WAIT_MS = 120_000;
+/** Above this many symbols left over, assume a rate limit rather than bad luck. */
+const RETRY_THROTTLE_HINT = 40;
+
+/**
  * The last US equity session that has closed, as an epoch day.
  *
  * The old test was `lastDay >= today - 1`, which reads as "we already have
@@ -265,6 +279,11 @@ export async function syncHistory(opts = {}) {
   const historyStart = today - Math.round((settings.historyYears ?? 3) * 365.25) - 30;
   const session = lastCompletedSession();
 
+  // Every sync starts with a clean slate. A bench earned by an earlier run
+  // describes a rate limit that has long since expired, and carrying it in
+  // means the run the user just asked for skips a working provider.
+  providers.resetStrikes();
+
   // Split into "needs everything" and "needs the last few bars".
   //
   // A file whose adjustment provenance is unknown (a v1 file, or one written
@@ -348,55 +367,127 @@ export async function syncHistory(opts = {}) {
   const remaining = work.filter((p) => p.mode !== 'skip');
   let done = 0;
 
-  await pool(
-    remaining,
-    Math.max(2, settings.concurrency ?? 16),
-    async (p) => {
-      if (signal?.aborted) return null;
-      try {
-        const { rows, adjustment } = await providers.daily(p.symbol, { fromDay: p.fromDay, toDay: today });
-        if (!rows.length) {
-          stats.empty++;
-          meta.failures = meta.failures ?? {};
-          meta.failures[p.symbol] = (meta.failures[p.symbol] ?? 0) + 1;
-          return null;
-        }
-
-        let outcome = applyRows(p.symbol, rows, stats, adjustment, { rebuild: p.mode === 'full' });
-
-        // The stored history is on a stale basis — a split or dividend landed
-        // since the last sync, or a different provider answered this time.
-        // Re-download the full range from whoever just answered and replace
-        // the file outright: a series must sit on exactly one price basis.
-        if (outcome === 'refetch') {
-          const rebuilt = await providers.daily(p.symbol, { fromDay: historyStart, toDay: today });
-          if (rebuilt.rows.length) {
-            outcome = applyRows(p.symbol, rebuilt.rows, stats, rebuilt.adjustment, { rebuild: true });
-          }
-        }
-
-        // The provider's own data is broken. Whatever is on disk for this
-        // symbol was written under the same conditions, so leaving it in place
-        // would keep serving the corruption the fetch just refused.
-        if (outcome === 'inconsistent') deleteSeries(p.symbol);
-        if (meta.failures) delete meta.failures[p.symbol];
-      } catch (err) {
-        stats.failed++;
-        if (failures.length < 25) failures.push(`${p.symbol}: ${err.message}`);
+  const fetchOne = async (p) => {
+    if (signal?.aborted) return null;
+    try {
+      const { rows, adjustment } = await providers.daily(p.symbol, { fromDay: p.fromDay, toDay: today });
+      if (!rows.length) {
+        stats.empty++;
+        meta.failures = meta.failures ?? {};
+        meta.failures[p.symbol] = (meta.failures[p.symbol] ?? 0) + 1;
+        return null;
       }
-      return null;
-    },
-    (d, total) => {
-      done = d;
-      onProgress?.({ phase: 'history', done: d, total, message: `Fetching history ${d}/${total}` });
-    },
-  );
+
+      let outcome = applyRows(p.symbol, rows, stats, adjustment, { rebuild: p.mode === 'full' });
+
+      // The stored history is on a stale basis — a split or dividend landed
+      // since the last sync, or a different provider answered this time.
+      // Re-download the full range from whoever just answered and replace
+      // the file outright: a series must sit on exactly one price basis.
+      if (outcome === 'refetch') {
+        const rebuilt = await providers.daily(p.symbol, { fromDay: historyStart, toDay: today });
+        if (rebuilt.rows.length) {
+          outcome = applyRows(p.symbol, rebuilt.rows, stats, rebuilt.adjustment, { rebuild: true });
+        }
+      }
+
+      // The provider's own data is broken. Whatever is on disk for this
+      // symbol was written under the same conditions, so leaving it in place
+      // would keep serving the corruption the fetch just refused.
+      if (outcome === 'inconsistent') deleteSeries(p.symbol);
+      if (meta.failures) delete meta.failures[p.symbol];
+    } catch (err) {
+      stats.failed++;
+      if (failures.length < 25) failures.push(`${p.symbol}: ${err.message}`);
+    }
+    return null;
+  };
+
+  const baseConcurrency = Math.max(2, settings.concurrency ?? 16);
+  await pool(remaining, baseConcurrency, fetchOne, (d, total) => {
+    done = d;
+    onProgress?.({ phase: 'history', done: d, total, message: `Fetching history ${d}/${total}` });
+  });
+
+  // Retry whatever is still short of the last completed session.
+  //
+  // A provider that starts refusing part-way through — a rate limit, almost
+  // always — benches itself, and from that moment every remaining symbol fails
+  // instantly. The first pass therefore does not fail a few names, it fails the
+  // whole tail of the queue: one run left 2,403 of 3,380 symbols two sessions
+  // behind and still called itself complete. Waiting out the cooldown and going
+  // again at a gentler rate is the difference between a sync that self-heals
+  // and one the user has to notice, diagnose, and repeat by hand.
+  //
+  // Passes are bounded and only ever shrink the list, so a genuinely dead
+  // provider costs two fast sweeps, not an unbounded loop.
+  for (let pass = 1; pass <= RETRY_PASSES && !signal?.aborted; pass++) {
+    const now = readHeaders();
+    const retry = remaining.filter((p) => {
+      const h = now.get(p.symbol);
+      // A symbol with no file yet is retried too: on a first sync that is every
+      // symbol, and it is exactly the case a mid-run bench wrecks.
+      return !h || h.lastDay < session;
+    });
+    if (!retry.length) break;
+
+    // How long to wait before going again.
+    //
+    // A benched provider names its own price. Nothing benched but hundreds of
+    // symbols left is the harder case: Yahoo throttles by answering 200 with an
+    // empty chart, which is indistinguishable from a delisting at the provider
+    // layer and never earns a strike. The tell is the volume — a real sync does
+    // not discover four hundred delistings in one pass — and the cure is time.
+    // Measured: the same 519 symbols that came back empty during a 2,564-symbol
+    // run all resolved on a run of their own minutes later.
+    const cooling = providers.benched();
+    const waitMs = cooling.length
+      ? Math.min(RETRY_MAX_WAIT_MS, Math.max(...cooling.map((c) => c.secondsLeft)) * 1000)
+      : retry.length >= RETRY_THROTTLE_HINT
+        ? RETRY_THROTTLE_WAIT_MS * pass
+        : RETRY_MIN_WAIT_MS;
+    onProgress?.({
+      phase: 'history',
+      done: 0,
+      total: retry.length,
+      message: cooling.length
+        ? `Waiting ${Math.round(waitMs / 1000)}s for ${cooling.map((c) => c.id).join(', ')} — ${retry.length} symbols left`
+        : `Waiting ${Math.round(waitMs / 1000)}s before retrying ${retry.length} symbols`,
+    });
+    await sleep(waitMs);
+    if (signal?.aborted) break;
+    providers.resetStrikes();
+
+    // Half the rate each pass: whatever refused the first time refused because
+    // there were too many requests in flight, so repeating the same rate would
+    // reproduce the same bench.
+    const conc = Math.max(2, Math.round(baseConcurrency / (pass + 1)));
+    await pool(retry, conc, fetchOne, (d, total) =>
+      onProgress?.({ phase: 'history', done: d, total, message: `Retry ${pass}: ${d}/${total}` }),
+    );
+  }
 
   if (settings.batchDelayMs) await sleep(0);
 
   meta.lastSync = Date.now();
   if (full || !meta.lastFullSync) meta.lastFullSync = Date.now();
   writeMeta(meta);
+
+  // What the store actually holds now, which is the only honest measure of
+  // whether this run did its job. `updated` counts writes; it says nothing
+  // about the symbols that never got a response at all.
+  const finalHeaders = readHeaders();
+  // Only symbols that HAVE a file count as behind. A name with no file at all
+  // is a name the scanner never sees — most of them are preferreds and other
+  // listings no provider serves daily bars for, and folding them in here would
+  // pin the count above zero forever and make the warning meaningless.
+  const behindSymbols = targets.filter((symbol) => {
+    const h = finalHeaders.get(symbol);
+    return h && h.lastDay < session;
+  });
+  stats.behind = behindSymbols.length;
+  stats.behindSample = behindSymbols.slice(0, 12);
+  stats.benched = providers.benched().map((c) => c.id);
 
   const size = storeSize();
   const elapsed = (Date.now() - t0) / 1000;

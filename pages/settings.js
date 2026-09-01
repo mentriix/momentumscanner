@@ -12,6 +12,33 @@ import { Stat, Progress, Empty } from '../components/bits';
 import { api, fmt, useBridge, onProgress } from '../ui/api';
 import { NumField, compactNumber, parseCompact } from '../components/controls';
 
+/**
+ * What a sync run actually achieved.
+ *
+ * The old line read "Sync complete: N new, M updated, K already current" no
+ * matter what happened, including the run that left 2,403 symbols two sessions
+ * behind because every provider had benched itself half-way through. A summary
+ * that cannot report a bad outcome is not a summary, it is decoration — the
+ * scanner's own stale-rows banner was the only thing telling the user, and it
+ * could not say why or what to do.
+ */
+function syncSummary(r, verb = 'Sync') {
+  if (!r) return null;
+  const parts = [`${r.created} new`, `${r.updated} updated`, `${r.skipped} already current`];
+  if (r.failed) parts.push(`${r.failed} failed`);
+  return `${verb} ${r.aborted ? 'stopped early' : 'complete'}: ${parts.join(', ')} — ${r.elapsedSec}s.`;
+}
+
+/** The one thing the user has to act on, or null when the run was clean. */
+function syncWarning(r) {
+  if (!r || typeof r.behind !== 'number') return null;
+  if (r.aborted) return 'Sync was stopped before it finished — run it again to bring the rest of the store up to date.';
+  if (!r.behind) return null;
+  const who = r.benched?.length ? ` ${r.benched.join(' and ')} stopped answering (rate limit).` : '';
+  const sample = r.behindSample?.length ? ` e.g. ${r.behindSample.slice(0, 6).join(', ')}.` : '';
+  return `${r.behind} symbols are still behind the last completed session.${who}${sample} Run the sync again in a few minutes.`;
+}
+
 export default function DataPage() {
   const [status, setStatus] = useState(null);
   const [settings, setSettings] = useState(null);
@@ -20,6 +47,7 @@ export default function DataPage() {
   const [progress, setProgress] = useState(null);
   const [error, setError] = useState(null);
   const [message, setMessage] = useState(null);
+  const [warning, setWarning] = useState(null);
   const [limit, setLimit] = useState(0);
   const bridge = useBridge();
 
@@ -43,9 +71,11 @@ export default function DataPage() {
     setBusy(name);
     setError(null);
     setMessage(null);
+    setWarning(null);
     try {
       const res = await fn();
       if (successMsg) setMessage(typeof successMsg === 'function' ? successMsg(res) : successMsg);
+      setWarning(syncWarning(res));
       await refresh();
       return res;
     } catch (e) {
@@ -80,6 +110,7 @@ export default function DataPage() {
   return (
     <Shell title="Data">
       {error && <div className="banner err">{error}</div>}
+      {warning && <div className="banner warn">{warning}</div>}
       {message && <div className="banner info">{message}</div>}
       {busy && <Progress progress={progress} label="Working…" />}
 
@@ -110,7 +141,7 @@ export default function DataPage() {
                 act(
                   'sync',
                   () => api.sync({ limit: limit || undefined }),
-                  (r) => `Sync complete: ${r.created} new, ${r.updated} updated, ${r.skipped} already current — ${r.elapsedSec}s.`,
+                  (r) => syncSummary(r),
                 )
               }
             >
@@ -123,7 +154,7 @@ export default function DataPage() {
                 act(
                   'full',
                   () => api.sync({ full: true, limit: limit || undefined }),
-                  (r) => `Full rebuild done: ${r.created + r.updated} symbols, ${r.elapsedSec}s.`,
+                  (r) => syncSummary(r, 'Full rebuild'),
                 )
               }
             >
