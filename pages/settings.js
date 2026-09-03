@@ -241,7 +241,7 @@ export default function DataPage() {
             <tbody>
               {[4, 3, 2, 1].map((g) => (
                 <tr key={g}>
-                  <td className="grade">{RATING_LABEL[g]}</td>
+                  <td className={`grade g${g}`}>{RATING_LABEL[g]}</td>
                   <td className="muted">{GRADE_SHARE[g]}</td>
                   <td>{Math.round(RISK_ALLOCATION[g].setup * 100)}%</td>
                   <td>
@@ -464,9 +464,23 @@ export default function DataPage() {
          .scorecard tr:last-child td {
             border-bottom: none;
           }
+          /* The same ladder the scanner's grade pill uses, so this table reads
+             as its legend rather than as a second, unrelated scale. */
           .grade {
             font-weight: 700;
             letter-spacing: 0.05em;
+          }
+          .grade.g4 {
+            color: var(--star);
+          }
+          .grade.g3 {
+            color: var(--green);
+          }
+          .grade.g2 {
+            color: var(--accent);
+          }
+          .grade.g1 {
+            color: var(--fg-3);
           }
           .muted {
             color: var(--fg-3);

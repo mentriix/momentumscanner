@@ -71,39 +71,43 @@ export function Rating({ n, source, expectedR }) {
           white-space: nowrap;
           border: 1px solid transparent;
         }
+        /* A four-step ladder, hottest at the top. Fill is reserved for A+
+           alone: it is one row in twelve and the only grade that may spend most
+           of the day's stop, so it has to be findable by colour from across the
+           table rather than by reading letters. Everything below it is
+           outlined, which keeps a scan of forty rows from turning into a
+           patchwork. */
         .g4.measured {
-          color: var(--star);
-          background: var(--amber-dim);
+          color: #1b1205;
+          background: var(--star);
           border-color: var(--star);
         }
-        /* Only A+ carries the tint. A is warm but unfilled, so the step that
-           doubles the position size is visible at a glance down the column. */
         .g3.measured {
-          color: var(--amber);
-          border-color: var(--amber);
+          color: var(--green);
+          background: var(--green-dim);
+          border-color: var(--green);
         }
         .g2.measured {
-          color: var(--fg-2);
-          background: var(--s3);
-          border-color: var(--b2);
+          color: var(--accent);
+          border-color: var(--accent-border);
         }
         .g1.measured {
           color: var(--fg-3);
-          background: var(--s3);
-          border-color: var(--b1);
+          border-color: var(--b2);
         }
-        /* Nothing measured stands behind these, so they are outlined only. */
+        /* Nothing measured stands behind these, so the fill comes off and the
+           hue carries the grade on its own. */
         .g4.raw {
           color: var(--star);
           border-color: var(--star);
         }
         .g3.raw {
-          color: var(--amber);
-          border-color: var(--b2);
+          color: var(--green);
+          border-color: var(--green);
         }
         .g2.raw {
-          color: var(--fg-2);
-          border-color: var(--b1);
+          color: var(--accent);
+          border-color: var(--accent-border);
         }
         .g1.raw {
           color: var(--fg-3);
