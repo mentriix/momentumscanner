@@ -594,19 +594,28 @@ table.grid {
   border-collapse: collapse;
   font-size: 0.82rem;
 }
+/* Headers wrap; cells do not.
+   Eighteen columns of unbreakable header text made the table about 150px wider
+   than the window, so the last columns fell off the right edge with no way to
+   reach them. Worse, a header like "To trigger" is twice the width of the -0.4%
+   under it, so the label stretched away to the left of its own column and read
+   as belonging to the one beside it. Letting the label take two lines fixes
+   both: the column narrows to the width of its data, and the words sit over the
+   number they name. `vertical-align: bottom` keeps every label on one baseline,
+   so a wrapped header does not float its one-line neighbours to the middle. */
 table.grid thead th {
   position: sticky;
   top: 0;
   z-index: 2;
   background: var(--s2);
-  padding: 7px 10px;
+  padding: 6px 8px;
   font-size: 0.66rem;
   font-weight: 700;
-  letter-spacing: 0.07em;
+  letter-spacing: 0.05em;
   text-transform: uppercase;
   color: var(--fg-2);
   text-align: right;
-  white-space: nowrap;
+  vertical-align: bottom;
   border-bottom: 1px solid var(--b1);
 }
 table.grid thead th:first-child,
@@ -614,7 +623,7 @@ table.grid thead th.left {
   text-align: left;
 }
 table.grid tbody td {
-  padding: 7px 10px;
+  padding: 7px 8px;
   border-bottom: 1px solid var(--b1);
   text-align: right;
   white-space: nowrap;

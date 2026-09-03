@@ -416,10 +416,37 @@ export default function ScannerPage() {
         .tablecard {
           overflow: hidden;
         }
+        /* The one scrollbar the app draws.
+           Everything else here scrolls on a wheel, so hiding the bar costs
+           nothing. A wheel does not scroll sideways: with the bar hidden, a
+           table wider than the window simply ended, and the columns past the
+           edge were unreachable without knowing to hold shift. Vertical stays
+           hidden, so this is a horizontal bar under the rows and not a seam
+           down the side of the card. */
         .scroll {
           overflow-x: auto;
           max-height: calc(100vh - 300px);
           overflow-y: auto;
+          scrollbar-width: auto;
+        }
+        .scroll::-webkit-scrollbar {
+          display: block;
+          width: 0;
+          height: 9px;
+        }
+        .scroll::-webkit-scrollbar:vertical {
+          display: none;
+          width: 0;
+        }
+        .scroll::-webkit-scrollbar-track {
+          background: transparent;
+        }
+        .scroll::-webkit-scrollbar-thumb {
+          background: var(--b2);
+          border-radius: 6px;
+        }
+        .scroll:hover::-webkit-scrollbar-thumb {
+          background: var(--fg-3);
         }
         .arr {
           margin-left: 4px;
