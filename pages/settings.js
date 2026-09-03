@@ -11,6 +11,15 @@ import Shell from '../components/Shell';
 import { Stat, Progress, Empty } from '../components/bits';
 import { api, fmt, useBridge, onProgress } from '../ui/api';
 import { NumField, compactNumber, parseCompact } from '../components/controls';
+import { RATING_LABEL, RISK_ALLOCATION, riskBudget } from '../core/ratings';
+
+/**
+ * What share of a scan each grade takes, measured on the walk-forward test the
+ * bands were cut from. Shown next to the allowance because the two only make
+ * sense together: 80% of the daily stop is a reasonable ceiling for one setup
+ * in twelve and a reckless one for a quarter of the table.
+ */
+const GRADE_SHARE = { 4: '~8%', 3: '~18%', 2: '~46%', 1: '~28%' };
 
 /**
  * What a sync run actually achieved.
@@ -195,6 +204,67 @@ export default function DataPage() {
         </div>
       </section>
 
+      <section className="card pad">
+        <h3>Risk</h3>
+        <p className="sub">
+          The most the account may lose in one day. Every allowance in the scorecard is a share of it, so
+          without this the scanner can show what percentage a grade is worth but not what that is in dollars.
+        </p>
+
+        {settings && (
+          <div className="row">
+            <NumField
+              label="Daily stop"
+              value={settings.dailyStop}
+              onCommit={(v) => saveField({ dailyStop: v })}
+              min={0}
+              step={50}
+              prefix="$"
+              width={120}
+              placeholder="not set"
+              hint="Typically 1-2% of total capital. Leave empty to see grades without position sizes."
+            />
+          </div>
+        )}
+
+        <div className="scorecard">
+          <table>
+            <thead>
+              <tr>
+                <th>Grade</th>
+                <th>Share of table</th>
+                <th>Setup risk (max)</th>
+                <th>Trade risk (max)</th>
+                {settings?.dailyStop > 0 && <th>Per trade</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {[4, 3, 2, 1].map((g) => (
+                <tr key={g}>
+                  <td className="grade">{RATING_LABEL[g]}</td>
+                  <td className="muted">{GRADE_SHARE[g]}</td>
+                  <td>{Math.round(RISK_ALLOCATION[g].setup * 100)}%</td>
+                  <td>
+                    {g === 4
+                      ? `${Math.round(RISK_ALLOCATION[g].trade * 100)}-${Math.round(RISK_ALLOCATION[g].tradeMax * 100)}%`
+                      : `${Math.round(RISK_ALLOCATION[g].trade * 100)}%`}
+                  </td>
+                  {settings?.dailyStop > 0 && (
+                    <td className="mono">${fmt.int(riskBudget(g, settings.dailyStop).trade)}</td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="sub">
+            Setup risk is the most a symbol may cost across the whole day; trade risk is the most any single
+            entry in it may risk. Grades are cut at the 30th, 75th and 92nd percentile of the ranking, which
+            is where four bands separate out of sample — see the calibration below.
+          </p>
+        </div>
+
+      </section>
+
       <div className="grid2">
         <section className="card pad">
           <h3>Universe filter</h3>
@@ -363,6 +433,47 @@ export default function DataPage() {
       </section>
 
       <style jsx>{`
+
+         .scorecard {
+            margin-top: 14px;
+          }
+         .scorecard table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.78rem;
+          }
+         .scorecard th {
+            text-align: right;
+            font-size: 0.66rem;
+            letter-spacing: 0.06em;
+            text-transform: uppercase;
+            color: var(--fg-2);
+            font-weight: 700;
+            padding: 0 0 6px;
+            border-bottom: 1px solid var(--b1);
+          }
+         .scorecard th:first-child,
+         .scorecard td:first-child {
+            text-align: left;
+          }
+         .scorecard td {
+            text-align: right;
+            padding: 6px 0;
+            border-bottom: 1px solid var(--b1);
+          }
+         .scorecard tr:last-child td {
+            border-bottom: none;
+          }
+          .grade {
+            font-weight: 700;
+            letter-spacing: 0.05em;
+          }
+          .muted {
+            color: var(--fg-3);
+          }
+          .mono {
+            font-variant-numeric: tabular-nums;
+          }
         .pad {
           padding: 14px 16px;
           margin-bottom: 14px;

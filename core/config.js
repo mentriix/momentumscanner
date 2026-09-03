@@ -13,7 +13,7 @@
  * In Electron the root is app.getPath('userData'); headless (CLI) it is ./data.
  */
 
-import { RATING_BANDS } from './ratings.js';
+import { RATING_BANDS, RATING_QUANTILES } from './ratings.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -21,9 +21,20 @@ import { defaultFilters } from './filters.js';
 
 let ROOT = null;
 
+let _settings = null;
+
+/** Set when settings.json existed but could not be parsed, so the UI can say so. */
+let _settingsCorrupt = false;
+export const settingsWereCorrupt = () => _settingsCorrupt;
+
 export function setDataRoot(dir) {
   ROOT = dir;
   ensureDirs();
+  // Settings are memoised per process and belong to the root they were read
+  // from. Pointing the app at a different store and keeping the old store's
+  // filters, keys and daily stop is not a cache, it is the wrong answer.
+  _settings = null;
+  _settingsCorrupt = false;
   return ROOT;
 }
 
@@ -71,6 +82,20 @@ export const DEFAULT_SETTINGS = {
   autoCalibrate: true,
   apiKeys: { alpaca: '', alpacaSecret: '', polygon: '', tiingo: '' },
 
+  // Risk
+  //
+  // The most the account may lose in one day, in account currency. Everything
+  // the scorecard allocates is a share of this — see RISK_ALLOCATION in
+  // core/ratings.js — so it is the one number the position sizes hang off.
+  // 0 means "not set", and the scanner then shows grades without sizes rather
+  // than sizing against a figure the user never chose.
+  dailyStop: 0,
+
+  // Which scale the saved `scan.minStars` was written under. Purely a migration
+  // marker: the number alone cannot say whether a 2 meant the top of a two-band
+  // scale or the second of four.
+  ratingScale: RATING_BANDS,
+
   // Universe
   exchanges: ['nasdaq', 'nyse', 'amex'],
   minMarketCap: 300_000_000,
@@ -93,12 +118,6 @@ export const DEFAULT_SETTINGS = {
   scan: defaultFilters(),
 };
 
-let _settings = null;
-
-/** Set when settings.json existed but could not be parsed, so the UI can say so. */
-let _settingsCorrupt = false;
-export const settingsWereCorrupt = () => _settingsCorrupt;
-
 export function getSettings() {
   if (_settings) return _settings;
   const read = readJsonSafe(paths.settings, null);
@@ -107,15 +126,47 @@ export function getSettings() {
     ? deepMerge(structuredClone(DEFAULT_SETTINGS), read.value)
     : structuredClone(DEFAULT_SETTINGS);
 
-  // A minimum rating saved under the old five-band scale — a 3, 4 or 5 — asks
-  // for something the scale no longer offers. Left alone it either empties the
-  // table or quietly means the top band while the control shows otherwise, so
-  // it is folded onto the nearest thing that still exists: anything above the
-  // bottom band meant "be selective", and the top band is what that is now.
-  const saved = _settings.scan?.minStars;
-  if (Number.isFinite(saved) && saved > RATING_BANDS) _settings.scan.minStars = RATING_BANDS;
+  migrateRatingScale(_settings, read.value);
 
   return _settings;
+}
+
+/**
+ * Carry a saved minimum rating across a change in the number of bands.
+ *
+ * The number on its own is ambiguous, and getting it wrong is not cosmetic: a
+ * "2" written when the scale was Standard/Preferred meant the top band and half
+ * the table, while a "2" on the C/B/A/A+ scale means B and roughly seven rows in
+ * ten. Silently reinterpreting one as the other changes what the user is shown
+ * without changing what the control says.
+ *
+ * `ratingScale` records which scale the number was written under. When it is
+ * missing or stale the saved value is rescaled to keep roughly the same share
+ * of the table, which is what the user actually chose. Mapping by position
+ * instead — top band to top band — reads well and behaves badly: the top of the
+ * old two-band scale was half of everything, and the top of this one is one row
+ * in twelve, so a filter the user set to "be a bit selective" would come back
+ * from an upgrade showing almost nothing.
+ */
+function migrateRatingScale(settings, saved) {
+  const min = settings.scan?.minStars;
+  if (!Number.isFinite(min)) return;
+
+  const was = Number.isFinite(saved?.ratingScale) ? saved.ratingScale : (saved ? 2 : RATING_BANDS);
+  if (was !== RATING_BANDS && was >= 2) {
+    // Share of the table the old setting kept. The scales that came before this
+    // one were cut into equal bands, so position and share are the same thing
+    // there; RATING_QUANTILES says what they are worth now.
+    const keptBefore = (was - Math.min(Math.max(min, 1), was) + 1) / was;
+    const keepsNow = [1, ...RATING_QUANTILES.map((q) => 1 - q)];
+    let best = 1;
+    for (let k = 2; k <= RATING_BANDS; k++) {
+      if (Math.abs(keepsNow[k - 1] - keptBefore) < Math.abs(keepsNow[best - 1] - keptBefore)) best = k;
+    }
+    settings.scan.minStars = best;
+  }
+  settings.scan.minStars = Math.min(Math.max(settings.scan.minStars, 1), RATING_BANDS);
+  settings.ratingScale = RATING_BANDS;
 }
 
 export function saveSettings(patch) {

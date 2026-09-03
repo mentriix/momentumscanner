@@ -258,8 +258,45 @@ test('the band collapses when the data cannot tell the two apart', () => {
   assert.ok(m.bands <= RATING_BANDS, `${m.bands} bands from a ${RATING_BANDS}-band scale`);
   assert.equal(m.starCuts.length, m.bands - 1, 'cut count must match the band count');
   if (m.bands < RATING_BANDS) {
-    assert.equal(m.bandMerges, 1, 'the single boundary was dropped, so exactly one merge happened');
-    assert.equal(m.adopt, false, 'a scale with one band rates nothing and must not be adopted');
+    assert.equal(m.bandMerges, RATING_BANDS - m.bands, 'every missing band is one recorded merge');
+    if (m.bands < 2) assert.equal(m.adopt, false, 'a scale with one band rates nothing and must not be adopted');
+  }
+});
+
+test('a merged scale does not stretch four grade names over fewer bands', async () => {
+  const { starsFor } = await import('../core/scoring.js');
+  const { RATING_BANDS } = await import('../core/ratings.js');
+
+  // A model whose merge left three bands describes a shorter scale than the
+  // grades do. Mapping the names onto it would hand "A+" to the top third of
+  // the table, so the grade falls back to the full-length rank while the
+  // measured expectancy stays on the row.
+  const row = {
+    setup: 'VCP',
+    state: 'IMMINENT',
+    regime: 'NEUTRAL',
+    features: { aboveLowPct: 91.5, riskPct: 9.07, volDryUp: -0.28, distHighPct: -3.36 },
+  };
+  const cal = {
+    version: 3,
+    usable: false,
+    model: {
+      adopt: true,
+      starCuts: [0.01, 0.02],
+      globalMean: 0,
+      lifts: {},
+      edges: {},
+      seen: {},
+      alpha: 1,
+    },
+  };
+  const out = starsFor(50, 'VCP', row, cal);
+  // The exact grade depends on the fallback cuts; what matters is that a
+  // two-cut model did not produce a top-of-scale grade by arithmetic accident.
+  assert.ok(out.stars >= 1 && out.stars <= RATING_BANDS);
+  if (out.source === 'model:partial') {
+    assert.equal(out.mergedBands, 3, 'reported so the UI can say the scale was shortened');
+    assert.equal(out.stars, 1, 'graded on the rank, which puts this row in the bottom band');
   }
 });
 

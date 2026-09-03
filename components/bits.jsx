@@ -3,23 +3,28 @@
  */
 
 import { STATE_LABEL, SETUP_LABEL, STAR_SOURCE_LABEL, isCalibratedSource } from '../ui/api';
-import { RATING_LABEL, RATING_BANDS } from '../core/ratings';
+import { RATING_LABEL, RISK_ALLOCATION } from '../core/ratings';
 
 /**
- * Setup rating.
+ * Setup grade — C, B, A, A+.
  *
- * Two bands, drawn as a labelled pill rather than a row of stars. Five stars
- * implied a resolution nine years of walk-forward testing could not find — see
- * RATING_LABEL in core/scoring.js — and a glyph scale is a promise of precision
- * in itself: nobody reads three stars out of five as "somewhere in the upper
- * half", which is all the data will support.
+ * A labelled pill rather than a row of stars. A glyph scale is a promise of
+ * precision in itself: nobody reads three stars out of five as "somewhere in
+ * the upper half", which was all the data ever supported. Letters carry the one
+ * thing the grade is for — how much of the daily stop this setup may spend, see
+ * RISK_ALLOCATION in core/ratings.js — without implying a resolution behind it.
  *
- * `source` decides how it is drawn. A rating measured against real backtested
- * outcomes is filled; a fixed fallback is outlined and muted, so the two are
+ * Colour is graded rather than binary because the grades are: A+ is loud
+ * because it is rare and expensive, A is warm, B is the ordinary middle of the
+ * table and C is deliberately quiet. Two shades for four grades would put A
+ * next to A+ and lose the boundary that carries most of the sizing.
+ *
+ * `source` decides the fill. A grade measured against real backtested outcomes
+ * is filled; a fixed fallback is outlined and muted, so the two are
  * distinguishable across a whole table without hovering any of it.
  *
  * `n === null` is its own state: the calibration has no observation for this
- * setup at all, which is neither a high rating nor a low one. It is drawn as
+ * setup at all, which is neither a high grade nor a low one. It is drawn as
  * "no data", because there is nothing to award.
  */
 export function Rating({ n, source, expectedR }) {
@@ -45,13 +50,14 @@ export function Rating({ n, source, expectedR }) {
     );
   }
 
-  const top = n >= RATING_BANDS;
+  const share = RISK_ALLOCATION[n];
+  const budget = share ? ` Risk up to ${Math.round(share.trade * 100)}% of the daily stop per trade, ${Math.round(share.setup * 100)}% on the symbol all day.` : '';
   const title = calibrated
-    ? `${RATING_LABEL[n] ?? n} — ${sourceLabel}${Number.isFinite(expectedR) ? ` (${expectedR > 0 ? '+' : ''}${expectedR.toFixed(3)}R measured)` : ''}`
-    : `${RATING_LABEL[n] ?? n} — ${sourceLabel}. Ranking only; no measured expectancy behind it.`;
+    ? `${RATING_LABEL[n] ?? n} — ${sourceLabel}${Number.isFinite(expectedR) ? ` (${expectedR > 0 ? '+' : ''}${expectedR.toFixed(3)}R measured)` : ''}.${budget}`
+    : `${RATING_LABEL[n] ?? n} — ${sourceLabel}. Ranking only; no measured expectancy behind it.${budget}`;
 
   return (
-    <span className={`pill ${top ? 'top' : 'base'} ${calibrated ? 'measured' : 'raw'}`} title={title}>
+    <span className={`pill g${n} ${calibrated ? 'measured' : 'raw'}`} title={title}>
       {RATING_LABEL[n] ?? n}
       <style jsx>{`
         .pill {
@@ -65,22 +71,41 @@ export function Rating({ n, source, expectedR }) {
           white-space: nowrap;
           border: 1px solid transparent;
         }
-        .top.measured {
+        .g4.measured {
           color: var(--star);
           background: var(--amber-dim);
           border-color: var(--star);
         }
-        .base.measured {
+        /* Only A+ carries the tint. A is warm but unfilled, so the step that
+           doubles the position size is visible at a glance down the column. */
+        .g3.measured {
+          color: var(--amber);
+          border-color: var(--amber);
+        }
+        .g2.measured {
           color: var(--fg-2);
           background: var(--s3);
           border-color: var(--b2);
         }
+        .g1.measured {
+          color: var(--fg-3);
+          background: var(--s3);
+          border-color: var(--b1);
+        }
         /* Nothing measured stands behind these, so they are outlined only. */
-        .top.raw {
-          color: var(--fg-2);
+        .g4.raw {
+          color: var(--star);
+          border-color: var(--star);
+        }
+        .g3.raw {
+          color: var(--amber);
           border-color: var(--b2);
         }
-        .base.raw {
+        .g2.raw {
+          color: var(--fg-2);
+          border-color: var(--b1);
+        }
+        .g1.raw {
           color: var(--fg-3);
           border-color: var(--b1);
         }

@@ -27,7 +27,7 @@ import {
 import { loadPrefs, savePrefs, putScan, getScan, lastScan, initPrefs, storeStamp } from '../ui/prefs';
 
 import { ALL_SETUPS, ALL_STATES, defaultFilters } from '../core/filters.js';
-import { RATING_LABEL } from '../core/ratings';
+import { RATING_LABEL, RISK_ALLOCATION, riskBudget } from '../core/ratings';
 
 const DEFAULTS = defaultFilters();
 
@@ -43,6 +43,8 @@ const COLUMNS = [
   { key: 'distToPivotPct', label: 'To trigger' },
   { key: 'stop', label: 'Stop' },
   { key: 'riskPct', label: 'Risk' },
+  { key: 'tradeRisk', label: 'Max risk', sort: false },
+  { key: 'shares', label: 'Size', sort: false },
   { key: 'rr', label: 'R:R' },
   { key: 'rsRank', label: 'RS' },
   { key: 'adr', label: 'ADR' },
@@ -53,6 +55,9 @@ const COLUMNS = [
 export default function ScannerPage() {
   const [filters, setFilters] = useState(DEFAULTS);
   const [status, setStatus] = useState(null);
+  // The scorecard allocates shares of this; 0 means the user has not set one,
+  // and the table then shows the percentage instead of a currency figure.
+  const dailyStop = status?.settings?.dailyStop ?? 0;
   const [result, setResult] = useState(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(null);
@@ -232,7 +237,7 @@ export default function ScannerPage() {
                   </>
                 )}
                 <span className="right">
-                  <button className="btn" onClick={() => exportCSV(rows)} disabled={!rows.length}>
+                  <button className="btn" onClick={() => exportCSV(rows, dailyStop)} disabled={!rows.length}>
                     Export CSV
                   </button>
                 </span>
@@ -339,7 +344,9 @@ export default function ScannerPage() {
                         </tr>
                       </thead>
                       <tbody>
-                        {rows.map((r, i) => (
+                        {rows.map((r, i) => {
+                          const sz = sizing(r, dailyStop);
+                          return (
                           <tr key={`${r.symbol}-${r.setup}-${i}`} onClick={() => setSelected(r)}>
                             <td className="left">
                               <span className="sym">{r.symbol}</span>
@@ -368,6 +375,8 @@ export default function ScannerPage() {
                             </td>
                             <td className="mono neg">{fmt.money(r.stop)}</td>
                             <td className="mono">{fmt.plain(r.riskPct)}%</td>
+                            <td className="mono" title={sz.why}>{sz.riskLabel}</td>
+                            <td className="mono" title={sz.why}>{sz.sizeLabel}</td>
                             <td className="mono">{r.rr ?? '—'}</td>
                             <td className={`mono ${r.rsRank >= 85 ? 'pos' : r.rsRank < 50 ? 'muted' : ''}`}>
                               {r.rsRank}
@@ -376,7 +385,8 @@ export default function ScannerPage() {
                             <td className="mono muted">{fmt.vol(r.dollarVol)}</td>
                             <td className="mono muted">{fmt.pct(r.distHighPct, 0)}</td>
                           </tr>
-                        ))}
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -740,10 +750,50 @@ function Toggle({ label, checked, onChange, hint }) {
   );
 }
 
-function exportCSV(rows) {
+/**
+ * What the scorecard allows on this row, and how many shares that buys.
+ *
+ * The grade is an allowance, not a target: A+ may spend 60% of the day's stop
+ * on one entry and C may spend 2%, so the same chart is a different position
+ * depending on which band it landed in. Sizing off the trigger rather than the
+ * last price is deliberate — the entry is the trigger, and sizing off a price
+ * the trade has not paid yet quietly buys more shares than the stop allows.
+ *
+ * With no daily stop set there is nothing to take a percentage of, so the cell
+ * says so rather than inventing a figure.
+ */
+function sizing(row, dailyStop) {
+  const share = RISK_ALLOCATION[row.stars];
+  if (!share) {
+    return { riskLabel: '—', sizeLabel: '—', why: 'Ungraded, so the scorecard allocates nothing.' };
+  }
+  const pct = `${Math.round(share.trade * 100)}% of the daily stop`;
+  if (!(dailyStop > 0)) {
+    return {
+      riskLabel: `${Math.round(share.trade * 100)}%`,
+      sizeLabel: '—',
+      why: `${RATING_LABEL[row.stars]} allows ${pct} per trade. Set a daily stop on the Data screen to turn that into a position size.`,
+    };
+  }
+  const budget = riskBudget(row.stars, dailyStop);
+  const perShare = row.pivot - row.stop;
+  const shares = perShare > 0 ? Math.floor(budget.trade / perShare) : null;
+  return {
+    riskLabel: `$${fmt.int(budget.trade)}`,
+    sizeLabel: shares > 0 ? fmt.int(shares) : '—',
+    why:
+      `${RATING_LABEL[row.stars]}: up to $${fmt.int(budget.trade)} per trade (${pct}), ` +
+      `$${fmt.int(budget.setup)} on ${row.symbol} across the whole day. ` +
+      (shares > 0
+        ? `At ${fmt.money(row.pivot)} with a ${fmt.money(row.stop)} stop that is ${fmt.int(shares)} shares.`
+        : 'The stop is not below the trigger, so no size can be derived.'),
+  };
+}
+
+function exportCSV(rows, dailyStop) {
   const head = [
     'Symbol', 'Name', 'Setup', 'AlsoSetups', 'State', 'Rating', 'Score', 'Trend', 'Price', 'Chg%',
-    'Trigger', 'ToTrigger%', 'Stop', 'Risk%', 'RR', 'Target3R', 'RS', 'ADR%', 'DollarVol', 'VsHigh%',
+    'Trigger', 'ToTrigger%', 'Stop', 'Risk%', 'MaxTradeRisk', 'Shares', 'RR', 'Target3R', 'RS', 'ADR%', 'DollarVol', 'VsHigh%',
     'PriceBasis', 'BarLagDays', 'Notes',
   ];
   const body = rows.map((r) =>
@@ -762,6 +812,8 @@ function exportCSV(rows) {
       r.distToPivotPct,
       r.stop,
       r.riskPct,
+      sizing(r, dailyStop).riskLabel.replace(/[$,]/g, ''),
+      sizing(r, dailyStop).sizeLabel.replace(/[,]/g, ''),
       r.rr ?? '',
       r.target3R,
       r.rsRank,

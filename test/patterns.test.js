@@ -357,6 +357,7 @@ test('a ceiling set at the very start of the window and never revisited is refus
 
 test('the fallback rating ranks on the survivor factors, not the composite score', async () => {
   const { starsFor, rankValue, DEFAULT_STAR_CUTS } = await import('../core/scoring.js');
+  const { RATING_BANDS } = await import('../core/ratings.js');
 
   // Walked forward, the composite score ranks backwards: inside RS >= 70 and
   // ADR >= 3 its top half lost to its bottom half in 7 of 7 years. A rating
@@ -370,14 +371,48 @@ test('the fallback rating ranks on the survivor factors, not the composite score
   const rate = (features, score) =>
     starsFor(score, 'VCP', { setup: 'VCP', state: 'IMMINENT', regime: 'NEUTRAL', features }, null);
 
-  // Same score, opposite factors: the rating must follow the factors.
-  assert.equal(rate(strong, 50).stars, 2);
-  assert.equal(rate(weak, 50).stars, 1);
-  // And a towering composite score cannot buy the top band on its own.
+  // Same score, opposite factors: the grade must follow the factors.
+  assert.equal(rate(strong, 50).stars, RATING_BANDS, 'strong factors reach A+');
+  assert.equal(rate(weak, 50).stars, 1, 'weak factors land in C');
+  // And a towering composite score cannot buy a grade on its own.
   assert.equal(rate(weak, 99).stars, 1, 'the composite score must not drive the fallback');
-  assert.equal(rate(strong, 1).stars, 2);
+  assert.equal(rate(strong, 1).stars, RATING_BANDS);
 
-  assert.equal(DEFAULT_STAR_CUTS.length, 1, 'one cut, two bands');
+  assert.equal(DEFAULT_STAR_CUTS.length, RATING_BANDS - 1, 'three cuts, four grades');
+  // Ordered low to high, or gradeFor would award the wrong band.
+  for (let k = 1; k < DEFAULT_STAR_CUTS.length; k++) {
+    assert.ok(DEFAULT_STAR_CUTS[k] > DEFAULT_STAR_CUTS[k - 1], 'cuts must ascend');
+  }
+});
+
+test('every grade in the scale is reachable, and they come out in order', async () => {
+  const { starsFor, rankValue, DEFAULT_STAR_CUTS } = await import('../core/scoring.js');
+  const { RATING_BANDS, RATING_LABEL } = await import('../core/ratings.js');
+
+  // A grade nothing can reach is a grade that does not exist. These four rows
+  // were found by walking every bucket combination of RANK_FACTORS and keeping
+  // one that lands in each band, so the scale is checked end to end rather than
+  // at the two extremes it obviously spans.
+  const rows = [
+    { aboveLowPct: 91.5, riskPct: 9.07, volDryUp: -0.28, distHighPct: -3.36 },
+    { aboveLowPct: 91.5, riskPct: 11.31, volDryUp: -0.28, distHighPct: -3.36 },
+    { aboveLowPct: 91.5, riskPct: 11.31, volDryUp: 2.22, distHighPct: -3.36 },
+    { aboveLowPct: 91.5, riskPct: 11.31, volDryUp: 2.22, distHighPct: -6.21 },
+  ];
+  assert.equal(rows.length, RATING_BANDS);
+
+  const graded = rows.map(
+    (features) =>
+      starsFor(50, 'VCP', { setup: 'VCP', state: 'IMMINENT', regime: 'NEUTRAL', features }, null).stars,
+  );
+  assert.deepEqual(graded, [1, 2, 3, 4], 'each band is reachable, in order');
+  assert.deepEqual(graded.map((g) => RATING_LABEL[g]), ['C', 'B', 'A', 'A+']);
+
+  // The rank itself has to ascend with the grade, or the bands are being
+  // awarded by something other than the ranking they claim to be cut on.
+  const ranks = rows.map(rankValue);
+  for (let k = 1; k < ranks.length; k++) assert.ok(ranks[k] > ranks[k - 1]);
+  assert.equal(DEFAULT_STAR_CUTS.length, RATING_BANDS - 1);
 });
 
 test('a row with no features is unmeasured rather than bottom-rated', async () => {

@@ -193,9 +193,10 @@ export function scoreSetup({ s, ind, i, setup, rsRank = 50, regimeScore = 50, we
 /**
  * The rating scale. Works out of the box; nothing has to be calibrated first.
  *
- * One cut, so two bands, and that number is a measurement rather than a
- * preference — see RATING_LABEL below for what nine years of walk-forward
- * testing said about five.
+ * Three cuts, so four grades — C, B, A, A+. Both the number and the percentiles
+ * they sit at are measurements; see RATING_LABEL in ratings.js for the nine
+ * years of walk-forward testing behind them, and for why five bands failed the
+ * same test that these four pass.
  *
  * Three successive sets of five cuts were tried here and the fault was never
  * where they sat. [42, 54, 65, 76] needed 76 for the top band, which 0.1% of
@@ -204,14 +205,16 @@ export function scoreSetup({ s, ind, i, setup, rsRank = 50, regimeScore = 50, we
  * unreachable and 58% of a scan came out at the top. [54, 58, 62, 66] split the
  * right population evenly and still ordered nothing, because evenly spread is
  * not the same as meaningful. Each fix moved the numbers and left the real
- * problem alone.
+ * problem alone — they were all cut on the composite score, which RANK_FACTORS
+ * below shows ranks backwards.
  *
- * The cut sits at the median of the population that reaches the table, measured
- * on the shipped filters after one-row-per-symbol and pooled over 58 sessions
- * of the stored history: 13,046 rows, p10 0.0062, median 0.0866, p90 0.1933.
- * It is a rank in R, produced by RANK_FACTORS below, not a composite score.
+ * These sit at the 30th, 75th and 92nd percentile of the population that
+ * reaches the table, measured on the shipped filters after one-row-per-symbol
+ * and pooled over 56 sessions of the stored history: 14,398 rows, p10 0.0008,
+ * p30 0.0450, p50 0.0831, p75 0.1401, p92 0.1983. They are ranks in R, produced
+ * by RANK_FACTORS below, not composite scores.
  *
- * Measure it with the rating filter off. An earlier attempt pooled sessions
+ * Measure them with the rating filter off. An earlier attempt pooled sessions
  * that were still being filtered by a saved minimum rating, so only the top of
  * the population reached the sample and the cut came out far too high — which
  * put the whole of a typical day in the top band. It is a ranking and makes no
@@ -220,9 +223,9 @@ export function scoreSetup({ s, ind, i, setup, rsRank = 50, regimeScore = 50, we
  * without hovering.
  *
  * Any change to what the detectors emit or what the filters keep moves this
- * population, and the cut has to be re-measured when it does.
+ * population, and the cuts have to be re-measured when it does.
  */
-export const DEFAULT_STAR_CUTS = [0.0866];
+export const DEFAULT_STAR_CUTS = [0.045, 0.1401, 0.1983];
 
 /**
  * What the uncalibrated rating actually ranks on.
@@ -318,7 +321,7 @@ export function clearCalibrationCache() {
 }
 
 /**
- * Rate a setup: 2 for Preferred, 1 for Standard, null when unmeasurable.
+ * Rate a setup: 4 for A+, 3 for A, 2 for B, 1 for C, null when unmeasurable.
  *
  * Preference order:
  *   1. the evidence model, when one passed out-of-sample validation — stars are
@@ -361,12 +364,29 @@ export function starsFor(score, setupType = null, row = null, calibration = unde
     }
     const expectedR = predictR(row, cal.model);
     if (Number.isFinite(expectedR)) {
-      return {
-        stars: starsForR(expectedR, cal.model.starCuts),
-        source: 'model',
-        cuts: cal.model.starCuts,
-        expectedR: Math.round(expectedR * 1000) / 1000,
-      };
+      const cuts = cal.model.starCuts ?? [];
+      const rounded = Math.round(expectedR * 1000) / 1000;
+
+      // The model proposes a boundary at each of RATING_QUANTILES and then
+      // deletes the ones that do not separate outcomes by more than their own
+      // noise. When it deletes any, the surviving cuts describe a shorter scale
+      // than the grades do — and mapping four names onto three bands would put
+      // an "A+" on the top third of the table, which is the one thing the grade
+      // must never quietly become. The measured expectancy is still real and
+      // still shown; only the grade falls back to the full-length rank scale.
+      if (cuts.length === RATING_BANDS - 1) {
+        return { stars: starsForR(expectedR, cuts), source: 'model', cuts, expectedR: rounded };
+      }
+      const rank = rankValue(row?.features);
+      if (Number.isFinite(rank)) {
+        return {
+          stars: gradeFor(rank, DEFAULT_STAR_CUTS),
+          source: 'model:partial',
+          cuts,
+          expectedR: rounded,
+          mergedBands: cuts.length + 1,
+        };
+      }
     }
   }
 
@@ -392,9 +412,14 @@ export function starsFor(score, setupType = null, row = null, calibration = unde
   const basis = source === 'default' ? rankValue(row?.features) : score;
   if (!Number.isFinite(basis)) return { stars: null, source: 'unmeasured', cuts, expectedR: null, uncovered: [] };
 
+  return { stars: gradeFor(basis, cuts), source, cuts };
+}
+
+/** Which band a value falls in, 1-based, for cuts given low to high. */
+function gradeFor(value, cuts) {
   let stars = 1;
-  for (let k = 0; k < cuts.length; k++) if (basis >= cuts[k]) stars = k + 2;
-  return { stars, source, cuts };
+  for (let k = 0; k < cuts.length; k++) if (value >= cuts[k]) stars = k + 2;
+  return stars;
 }
 
 /**

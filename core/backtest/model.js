@@ -45,6 +45,7 @@
 
 import { mean, round, clamp } from '../util.js';
 import { aggregate, embargoEdge, splitTrades, separationStderr } from './stats.js';
+import { RATING_QUANTILES } from '../ratings.js';
 
 /**
  * The factor list is deliberately fixed and small. Each entry says where to
@@ -249,16 +250,20 @@ export function fitModel(trades, opts = {}) {
   // Star bands. The cuts start as quantiles of the FIT prediction distribution,
   // then adjacent bands are merged on SELECT until each surviving boundary
   // separates outcomes by more than the noise around them — see mergeBands.
-  // One boundary, at the median of the fit predictions.
   //
-  // Four were proposed and then merged down by mergeBands, which is the right
-  // machinery pointed at the wrong starting point: on nine years of walked-
-  // forward data no ranking resolves five bands at all, so proposing five was
-  // asking the merge step to rescue a scale that never existed. Proposing the
-  // split the evidence supports, and letting mergeBands delete even that when
-  // it fails its own noise test, is the same discipline aimed correctly.
+  // Three boundaries, at the percentiles in RATING_QUANTILES. Five were once
+  // proposed and merged away, which was the right machinery pointed at the
+  // wrong starting point: no ranking resolves five bands on nine years of
+  // walked-forward data, so proposing five asked the merge step to rescue a
+  // scale that never existed. These four do resolve on that same test, and
+  // proposing exactly the split the evidence supports — while still letting
+  // mergeBands delete any boundary that fails its own noise test on this
+  // particular sample — is the same discipline aimed correctly.
+  //
+  // Deleting one is not free downstream: `starsFor` will not stretch four grade
+  // names over a shorter scale, and grades the row on the rank instead.
   const fitPreds = fit.map(P).sort((a, b) => a - b);
-  const rawCuts = [round(fitPreds[Math.floor(fitPreds.length * 0.5)], 4)];
+  const rawCuts = RATING_QUANTILES.map((q) => round(fitPreds[Math.floor(fitPreds.length * q)], 4));
   const banding = mergeBands(select, P, rawCuts);
   const starCuts = banding.cuts;
 
@@ -559,10 +564,13 @@ function predict(row, table, edges, alpha) {
 }
 
 /**
- * Stars for a predicted R, given the model's cuts.
- * `starCuts` may hold fewer than four entries — mergeBands drops boundaries the
- * evidence cannot support, so a model that can only tell two groups apart
- * reports two bands rather than pretending to five.
+ * The grade for a predicted R, given the model's cuts.
+ *
+ * `starCuts` may hold fewer than RATING_BANDS - 1 entries: mergeBands drops any
+ * boundary the evidence cannot support, so a model that can only tell two
+ * groups apart reports two bands rather than pretending to four. `starsFor` is
+ * what decides what to do with a shortened scale — it will not stretch four
+ * grade names across it.
  */
 export function starsForR(expectedR, starCuts) {
   if (!Number.isFinite(expectedR)) return null;

@@ -520,21 +520,31 @@ export function Segmented({ label, options, value, onChange, multi = false }) {
  * distinctions the data cannot make. `value` stays numeric so the filter, the
  * backtest rules and the stored preferences keep their existing contract.
  */
+/** The option that reads as active, clamped to the scale actually on offer. */
+const active = (value) => Math.min(Math.max(Number(value) || 1, 1), RATING_BANDS);
+
 export function StarPicker({ label, value, onChange }) {
   return (
     <div className="f">
       <span className="lbl">{label}</span>
       <div className="box">
-        {[1, RATING_BANDS].map((n) => (
+        {Array.from({ length: RATING_BANDS }, (_, k) => k + 1).map((n) => (
           <button
             key={n}
             type="button"
-            // Exactly one option reads as active. `value >= n` lit both, so
-            // "All" stayed highlighted while only the top band was showing.
-            className={`opt ${(value >= RATING_BANDS ? RATING_BANDS : 1) === n ? 'on' : ''}`}
+            // Exactly one option reads as active. `value >= n` lit every option
+            // at or below the setting, so "All" stayed highlighted while only
+            // the top grade was showing.
+            className={`opt ${active(value) === n ? 'on' : ''}`}
             onClick={() => onChange(n)}
-            aria-pressed={(value >= RATING_BANDS ? RATING_BANDS : 1) === n}
-            data-tip={n === 1 ? 'Show every rated setup' : `Show only ${RATING_LABEL[n]} setups`}
+            aria-pressed={active(value) === n}
+            data-tip={
+              n === 1
+                ? 'Show every graded setup'
+                : n === RATING_BANDS
+                  ? `Show only ${RATING_LABEL[n]} setups`
+                  : `Show ${RATING_LABEL[n]} and better`
+            }
             data-tip-below=""
           >
             {n === 1 ? 'All' : RATING_LABEL[n]}

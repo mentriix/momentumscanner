@@ -119,13 +119,14 @@ export const SETUP_LABEL = {
  */
 export const STAR_SOURCE_LABEL = {
   model: 'banded by measured expected return',
+  'model:partial': 'measured expectancy, graded on the ranking because bands were merged',
   'calibrated:type': 'score bands measured for this setup',
   calibrated: 'score bands measured across all setups',
   default: 'quality ranking across everything the scanner looks at',
   unmeasured: 'no historical trades for this setup or state',
 };
 
-const CALIBRATED_SOURCES = new Set(['model', 'calibrated', 'calibrated:type']);
+const CALIBRATED_SOURCES = new Set(['model', 'model:partial', 'calibrated', 'calibrated:type']);
 export const isCalibratedSource = (source) => CALIBRATED_SOURCES.has(source);
 
 export const STATE_LABEL = {
