@@ -30,7 +30,21 @@
 
 import { Worker } from 'node:worker_threads';
 
-/** Default ceiling on how long a request may go unanswered. */
+/**
+ * Default ceiling on how long a request may go SILENT.
+ *
+ * Silent, not unanswered. This started as a wall-clock limit on the whole
+ * request, and a sync tripped it: three retry passes waiting out a rate limit
+ * and a backtest on the way out take the job past fifteen minutes on a slow
+ * day, while it is reporting progress the whole time. The renderer then showed
+ * "sync did not respond within 15 minutes", the worker finished a minute later,
+ * and the result had nowhere to go — the store was up to date and the screen
+ * said it had failed.
+ *
+ * A job that keeps talking is not wedged. The timer restarts on every progress
+ * message, so this bounds how long a request may go with no sign of life, which
+ * is the thing a timeout is for.
+ */
 export const DEFAULT_TIMEOUT_MS = 15 * 60 * 1000;
 
 /**
@@ -81,6 +95,8 @@ export function createBridge({
       if (!entry) return;
 
       if (msg.type === 'progress') {
+        clearTimeout(entry.timer);
+        entry.timer = arm(msg.id, entry.method);
         onProgress?.({ id: msg.id, payload: msg.payload });
         return;
       }
@@ -116,12 +132,7 @@ export function createBridge({
       return new Promise((resolve, reject) => {
         if (stopped || !worker) return reject(new Error('Engine not running'));
         const id = nextId();
-        const timer = setTimeout(() => {
-          if (!pending.delete(id)) return;
-          reject(new Error(`${method} did not respond within ${Math.round(timeoutMs / 60000)} minutes`));
-        }, timeoutMs);
-        timer.unref?.();
-        pending.set(id, { resolve, reject, timer, method });
+        pending.set(id, { resolve, reject, timer: arm(id, method), method });
         worker.postMessage({ id, method, args });
       });
     },
@@ -139,5 +150,18 @@ export function createBridge({
 
   function nextId() {
     return nextId.n = (nextId.n ?? 0) + 1;
+  }
+
+  /** Start (or restart) the silence timer for one request. */
+  function arm(id, method) {
+    const timer = setTimeout(() => {
+      const entry = pending.get(id);
+      if (!entry) return;
+      pending.delete(id);
+      const mins = timeoutMs >= 60_000 ? `${Math.round(timeoutMs / 60000)} minutes` : `${timeoutMs} ms`;
+      entry.reject(new Error(`${method} went silent for ${mins} and was given up on`));
+    }, timeoutMs);
+    timer.unref?.();
+    return timer;
   }
 }

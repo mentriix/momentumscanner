@@ -35,8 +35,41 @@ function syncSummary(r, verb = 'Sync') {
   if (!r) return null;
   const parts = [`${r.created} new`, `${r.updated} updated`, `${r.skipped} already current`];
   if (r.failed) parts.push(`${r.failed} failed`);
-  return `${verb} ${r.aborted ? 'stopped early' : 'complete'}: ${parts.join(', ')} — ${r.elapsedSec}s.`;
+  return `${verb} ${r.aborted ? 'stopped early' : 'complete'}: ${parts.join(', ')} — ${r.elapsedSec}s.${calibrationLine(r.calibration)}`;
 }
+
+/**
+ * What became of the ratings after the sync.
+ *
+ * The calibration runs inside the sync job and its outcome came back with the
+ * result, and the summary dropped it on the floor. So a scale that failed to
+ * fit, or fitted and was rejected as unusable, looked exactly like one that
+ * worked — the only trace was every grade in the scanner going grey.
+ */
+function calibrationLine(c) {
+  if (c === null || c === undefined) return '';
+  if (!c.ok) return ` Ratings not recalibrated: ${c.note}.`;
+  const n = typeof c.trades === 'number' ? ` on ${c.trades.toLocaleString('en-US')} trades` : '';
+  return c.usable
+    ? ` Ratings recalibrated${n}.`
+    : ` Ratings recalibrated${n} but the scale did not separate, so grades stay ranking-only: ${c.note}`;
+}
+
+/**
+ * The job in flight, kept outside the component.
+ *
+ * A sync takes minutes, and this page is one route in an app with four. Leave
+ * for the Scanner and come back and the component has remounted: `busy` is
+ * false, the progress card is gone, and when the sync finishes its result
+ * resolves a promise nobody is awaiting any more. The store is up to date and
+ * the screen never said so — which is what "no me da la info" was.
+ *
+ * Kept here, a remount finds the job still running, shows it, and gets its
+ * outcome. `last` keeps the outcome of the most recent job for the same
+ * reason: a message that vanishes on navigation was never read.
+ */
+let running = null;   // { name, promise, startedAt }
+let last = null;      // { message, warning, error }
 
 /** The one thing the user has to act on, or null when the run was clean. */
 function syncWarning(r) {
@@ -58,9 +91,35 @@ export default function DataPage() {
   const [message, setMessage] = useState(null);
   const [warning, setWarning] = useState(null);
   const [limit, setLimit] = useState(0);
+  const [startedAt, setStartedAt] = useState(null);
   const bridge = useBridge();
 
   useEffect(() => onProgress(setProgress), []);
+
+  // Pick up a job started before this mount, or the outcome of the last one.
+  useEffect(() => {
+    if (running) {
+      setBusy(running.name);
+      setStartedAt(running.startedAt);
+      running.promise.then(show, show);
+    } else if (last) {
+      setMessage(last.message);
+      setWarning(last.warning);
+      setError(last.error);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /** Put a finished job's outcome on screen and remember it. */
+  function show(outcome) {
+    last = outcome;
+    setMessage(outcome.message);
+    setWarning(outcome.warning);
+    setError(outcome.error);
+    setBusy(null);
+    setProgress(null);
+    setStartedAt(null);
+  }
 
   const refresh = () =>
     api
@@ -81,19 +140,28 @@ export default function DataPage() {
     setError(null);
     setMessage(null);
     setWarning(null);
-    try {
-      const res = await fn();
-      if (successMsg) setMessage(typeof successMsg === 'function' ? successMsg(res) : successMsg);
-      setWarning(syncWarning(res));
-      await refresh();
-      return res;
-    } catch (e) {
-      setError(e.message);
-      return null;
-    } finally {
-      setBusy(null);
-      setProgress(null);
-    }
+    const startedAt = Date.now();
+    setStartedAt(startedAt);
+    // The outcome is computed once, here, whoever is mounted when it lands.
+    const promise = (async () => {
+      try {
+        const res = await fn();
+        return {
+          message: successMsg ? (typeof successMsg === 'function' ? successMsg(res) : successMsg) : null,
+          warning: syncWarning(res),
+          error: null,
+          res,
+        };
+      } catch (e) {
+        return { message: null, warning: null, error: e.message, res: null };
+      }
+    })();
+    running = { name, promise, startedAt };
+    const outcome = await promise;
+    if (running?.promise === promise) running = null;
+    show(outcome);
+    await refresh();
+    return outcome.res;
   }
 
   const saveField = (patch) => {
@@ -121,7 +189,7 @@ export default function DataPage() {
       {error && <div className="banner err">{error}</div>}
       {warning && <div className="banner warn">{warning}</div>}
       {message && <div className="banner info">{message}</div>}
-      {busy && <Progress progress={progress} label="Working…" />}
+      {busy && <Progress progress={progress} label="Working…" startedAt={startedAt} />}
 
       <section className="card pad">
         <div className="shead">

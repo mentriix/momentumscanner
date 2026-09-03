@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 /**
  * Small shared display pieces: ratings, state pills, stat blocks, progress.
  */
@@ -346,13 +347,34 @@ export function Stat({ label, value, sub, tone }) {
 }
 
 /** Progress readout for a running job. */
-export function Progress({ progress, label }) {
+/** "1:42" for a job that started at `startedAt` (ms), ticking once a second. */
+function useElapsed(startedAt) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!startedAt) return undefined;
+    setNow(Date.now());
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [startedAt]);
+  if (!startedAt) return null;
+  const s = Math.max(0, Math.floor((now - startedAt) / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+export function Progress({ progress, label, startedAt }) {
   const pct = progress?.total ? Math.round((progress.done / progress.total) * 100) : null;
+  const elapsed = useElapsed(startedAt);
   return (
     <div className="p">
       <div className="row">
         <span className="spin" />
         <span className="msg">{progress?.message ?? label ?? 'Working…'}</span>
+        {/* A clock, because a message that does not change for thirty
+            seconds reads as a hang, and a clock that does change reads as
+            waiting. The phases that stay quiet longest — a rate-limit
+            pause, the calibration fits — are exactly the ones where the
+            user has nothing else to go on. */}
+        {elapsed != null && <span className="clock mono">{elapsed}</span>}
         {pct != null && <span className="pct mono">{pct}%</span>}
       </div>
       {pct != null && (
@@ -379,6 +401,15 @@ export function Progress({ progress, label }) {
         .msg {
           font-size: 0.82rem;
           color: var(--fg-2);
+        }
+        .clock {
+          margin-left: auto;
+          font-size: 0.74rem;
+          color: var(--fg-3);
+          font-variant-numeric: tabular-nums;
+        }
+        .clock + .pct {
+          margin-left: 10px;
         }
         .pct {
           margin-left: auto;

@@ -136,7 +136,31 @@ test('a request to a replaced worker cannot be answered by the old one', async (
 
 test('a request that is never answered times out rather than hanging', async () => {
   const { bridge } = makeBridge({ timeoutMs: 250 });
-  await assert.rejects(() => bridge.call('hang'), /did not respond within/);
+  await assert.rejects(() => bridge.call('hang'), /went silent/);
+  assert.equal(bridge.stats().pending, 0);
+  await bridge.stop();
+});
+
+test('a long job that keeps reporting progress is not timed out', async () => {
+  // The timeout bounds silence, not duration. A sync waiting out a rate limit
+  // runs far past any sensible wall-clock limit while saying so every second;
+  // it must be allowed to finish.
+  const { bridge, progress } = makeBridge({ timeoutMs: 120 });
+  const res = await bridge.call('ticking', { every: 30, ms: 500 });
+  assert.equal(res.method, 'ticking');
+  assert.ok(progress.length >= 10, `expected a stream of progress, got ${progress.length}`);
+  assert.equal(bridge.stats().pending, 0);
+  await bridge.stop();
+});
+
+test('a job that reports progress and THEN goes quiet still times out', async () => {
+  // Progress must not buy an unlimited stay: once the reports stop, the same
+  // silence limit applies from the last one.
+  const { bridge } = makeBridge({ timeoutMs: 120 });
+  await assert.rejects(
+    () => bridge.call('ticking', { every: 30, ms: 200, silence: 600 }),
+    /went silent/,
+  );
   assert.equal(bridge.stats().pending, 0);
   await bridge.stop();
 });

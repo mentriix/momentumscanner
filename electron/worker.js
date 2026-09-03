@@ -270,11 +270,20 @@ function recalibrate(emit, signal) {
     const res = runBacktest({ signal });
     if (res.aborted) return { ok: false, note: 'cancelled before the scale could be cut' };
 
+    // Each of these is synchronous CPU work with nothing to report from
+    // inside, and together they are about twenty seconds on a full store —
+    // measured: 2 s to write the run, 9 s for the weights, 6 s for the model.
+    // One message for all of it read as a hang. The count is there so the
+    // user can see the line moving and knows how much is left.
+    const n = res.trades.length.toLocaleString('en-US');
+    emit?.({ phase: 'calibrate', message: `Saving the backtest run (${n} trades)… step 1 of 4` });
     writeJsonAtomic(path.join(paths.backtests, `${AUTO_RUN}.json`), res, { pretty: false });
 
-    emit?.({ phase: 'calibrate', message: 'Cutting star bands…' });
+    emit?.({ phase: 'calibrate', message: `Fitting scoring weights on ${n} trades… step 2 of 4, about 10 s` });
     const weights = fitWeights(res.trades);
+    emit?.({ phase: 'calibrate', message: `Fitting the evidence model… step 3 of 4, about 6 s` });
     const model = fitModel(res.trades);
+    emit?.({ phase: 'calibrate', message: 'Cutting the grade bands… step 4 of 4' });
     const cal = calibrateStars(res.trades, {
       weights: weights.ok && weights.adopt ? weights.weights : null,
       model: model.ok ? model : null,
