@@ -2,8 +2,17 @@
   "name": "mbout",
   "productName": "MBOut",
   "version": "2.0.0",
-  "description": "Momentum breakout scanner",
+  "description": "Local momentum breakout scanner for US stocks",
   "private": true,
+  "license": "MIT",
+  "author": "Daniel Racu",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mentriix/momentumscanner.git"
+  },
+  "bugs": {
+    "url": "https://github.com/mentriix/momentumscanner/issues"
+  },
   "type": "module",
   "main": "electron/main.js",
   "scripts": {
@@ -85,6 +94,5 @@
     "portable": {
       "artifactName": "MBOut-${version}-portable.exe"
     }
-  },
-  "author": "MBOut"
+  }
 }

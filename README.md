@@ -1,236 +1,193 @@
 # MBOut
 
-A desktop app that hunts for momentum setups **before** they break out, rates them 1–5 stars, and — crucially — backs the rating with a walk-forward backtest instead of an opinion.
+[![CI](https://github.com/mentriix/momentumscanner/actions/workflows/ci.yml/badge.svg)](https://github.com/mentriix/momentumscanner/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Built on a local market-data store, so a full scan of a few thousand symbols takes under a second and needs no network at all.
+**MBOut 2.0.0** is a desktop scanner for US stock momentum breakouts. It reads a local daily-bar store, detects eight setups, grades each one **A+ / A / B / C**, and can walk-forward backtest the same rules. A full scan of a store that is already on disk does not need the network.
 
----
+The npm package name is `mbout`. The GitHub repository is [mentriix/momentumscanner](https://github.com/mentriix/momentumscanner). The package is marked `"private": true` and is not published to the npm registry. Version **2.0.0** is the version in `package.json`. It has not been tagged or published as a GitHub Release. There is no project website.
+
+This is research software. It does not send orders. It is not financial advice.
 
 ## What it does
 
-**Finds setups at every stage.** Eight patterns are detected bar by bar, and each is classified by how close it is to actually triggering:
+The scanner lists setups by how close they are to triggering. `core/patterns/common.js` classifies each bar from that bar's close:
 
 | State | Meaning |
-|---|---|
-| `TRIGGERED` | Broke its pivot today |
-| `IMMINENT` | Coiled under the pivot, within ~1.5 ADR — this is the watchlist |
-| `FORMING` | Structure is valid, price is still away from the trigger |
-| `EXTENDED` | Already ran past the pivot; chasing it is the mistake |
+| --- | --- |
+| `TRIGGERED` | The close went through the pivot, and not so far that it is already extended |
+| `IMMINENT` | Still under the pivot, within 1.5× ADR and at most 4% away |
+| `FORMING` | The structure is valid and price is further from the trigger |
+| `EXTENDED` | The close is more than 2.5× ADR past the pivot |
 
-**Patterns detected:** volatility contraction (VCP), flat base / Darvas box, cup with handle, high tight flag, episodic pivot, moving-average pullback, pocket pivot, inside-day coil.
+The default scan includes `TRIGGERED`, `IMMINENT`, and `FORMING`. `EXTENDED` is detected and left out of the default, because price has already run.
 
-**Gives you the trade, not just the ticker.** Every row carries a buy-stop price, an ATR-bounded stop loss, the resulting risk percentage, R-multiple targets, and position size per unit of equity.
+Each row carries the trigger, an ATR-bounded stop, risk as a percent of price, an R multiple, and — once you set a daily stop — a position size taken from the grade's risk budget. Grades are a ranking used to order a watchlist and to size risk. They are not a forecast.
 
-**Backtests everything.** A walk-forward engine replays the whole universe with no forward knowledge, produces a real equity curve, and breaks results down by setup, star band, market regime, exit reason and year.
+## Features
 
-**Mines for edge.** The edge explorer tests hundreds of conditions against the trade log and reports which ones survived on a holdout the search never touched.
+- Eight detectors in `core/patterns/detectors.js`: volatility contraction (VCP), flat base / Darvas box, cup with handle, high tight flag, episodic pivot, moving-average pullback, pocket pivot, and inside-day coil.
+- Four grades, A+ through C, defined in `core/ratings.js`. The numeric field in the engine is still called `stars` and runs from 1 (C) to 4 (A+).
+- A walk-forward backtest (`core/backtest/engine.js`) that arms a buy-stop on the signal bar and fills on a later bar, with slippage, commission, and a gap guard.
+- An edge explorer that tests conditions against a saved trade log and reports a holdout the search did not use.
+- A columnar on-disk store (`core/store.js`), one file per symbol, with no database and no native addon.
+- A headless CLI (`scripts/cli.js`) that calls the same engine as the Electron app.
+- Market data from Yahoo Finance and the Nasdaq public API with no key. Alpaca, Polygon.io, and Tiingo are optional and need keys you enter in the app. Keys stay in the local settings file. They are not part of this repository.
 
----
+## Grades
 
-## The star rating, honestly
+`core/ratings.js` records the study behind the four grades: a walk-forward over 2017–2026, 108,092 backtested trades, with cuts at the 30th, 75th, and 92nd percentile of the fitted rank. Those figures live in that file. The test suite does not re-run that study, and a scan of your own store will not reproduce them.
 
-Most scanners score setups with a hand-tuned formula. This one ships that formula too — and then tests it.
+| Grade | Share of that study | Recorded expectancy | Share of the daily stop (symbol / one trade) |
+| --- | --- | --- | --- |
+| C | 27.9% | −0.012R | 5% / 2% |
+| B | 45.9% | +0.021R | 10% / 10% |
+| A | 17.8% | +0.044R | 40% / 30% |
+| A+ | 8.4% | +0.085R | 80% / 60% (80% ceiling) |
 
-The result of that test is worth stating plainly, because it shaped the design:
+The same file says every step of that ladder was positive in the recorded test, that the B → A step was the soft one, and that all four grades were close to break-even before costs. If calibration cannot separate the bands, the UI keeps the grades as a rank and says they are uncalibrated.
 
-- Fitting the nine scoring weights to maximise separation gave **0.41R on training data and −0.12R on the holdout**. A textbook overfit. The app detects this and **keeps the original weights**, reporting that the fit found noise.
-- So the star rating instead comes from an **evidence model**: a fixed, small list of factors whose bucket-level expectancy is *measured* from historical trades, shrunk toward the mean by sample size, damped by a coefficient chosen with cross-validation inside the training split, and finally validated on the chronologically-latest 30% of trades.
+An earlier revision of this README described a five-star score. That scale was removed. Commit `724c53f` records why five bands were dropped, and commit `ac4dff1` introduced A+ / A / B / C.
 
-The model is adopted **only** if the ranking holds out of sample — both a positive top-vs-bottom-quintile gap and a monotonically rising trend across all five quintiles. Otherwise the app says its stars are uncalibrated and shows them hollow.
+## Quick start
 
-On a 1,710-symbol / 3-year run the model was adopted with a **weak** signal: 0.039R of out-of-sample separation, quintile trend 0.90. That is genuinely useful for ordering a watchlist and genuinely *not* a promise about any single trade — and the UI says exactly that, including the standard error next to each band.
-
-**Stars are a ranking, not a forecast.**
-
----
-
-## Getting started
-
-```bash
-npm install
-```
-
-**Build a real, named application** (this is what puts `MBOut.exe` with its
-own icon on your machine, rather than a window called "Electron"):
+Requirements: Node.js 22 (the version [CI](.github/workflows/ci.yml) installs) and npm. `npm ci` downloads Electron. There is no lint script.
 
 ```bash
-npm run app:pack
+git clone https://github.com/mentriix/momentumscanner.git
+cd momentumscanner
+npm ci
+npm test
 ```
 
-The result lands in `release/win-<arch>-unpacked/MBOut.exe`. For an
-installer that creates Start Menu and Desktop shortcuts for you:
-
-```bash
-npm run app:build
-```
-
-To run it straight from source while developing:
-
-```bash
-npm run build && npm run app
-```
-
-With live reload:
+Run the desktop app from source, with the Next.js UI and Electron together:
 
 ```bash
 npm run app:dev
 ```
 
-### Where the data lives
+Build the UI once and open Electron without the dev server:
 
-The packaged app keeps its market store in the OS application-data folder
-(`%APPDATA%\MBOut` on Windows). Running from source uses `./data` instead.
-Point either at the other with `MSCAN_DATA_DIR`, which is also how the CLI and
-the app share one store.
+```bash
+npm run build && npm run app
+```
 
-On first launch the store is empty. Open **Data → Sync now**. A few thousand symbols with three years of history takes a minute or two; every sync after that only fetches the new bars and finishes in seconds.
+Package a desktop build (Windows NSIS and portable, plus the macOS and Linux targets listed in `package.json`):
 
-Then: **Backtest → Run backtest → Calibrate stars from this run.**
+```bash
+npm run app:pack    # unpacked directory
+npm run app:build   # installers
+```
 
----
+`npm run shortcut` is a Windows PowerShell script that installs a shortcut after `app:pack`. It does not run on macOS or Linux.
 
-## Data
+On first launch the store is empty. Open **Data** and run **Sync now**. That step needs the network. History comes from Yahoo Finance, with the Nasdaq public API as a fallback. Listings come from the Nasdaq Trader symbol directory. Test issues, warrants, units, rights, and preferreds are filtered out.
 
-No API key required. History comes from Yahoo Finance, with the Nasdaq public API as a fallback, and the official NASDAQ Trader symbol directory for listings (test issues, warrants, units, rights and preferreds are filtered out).
+Then open **Backtest**, run a backtest, and calibrate grades from that run if you want the cuts measured on your store.
 
-Adding a key unlocks faster paths, configurable in **Data → Providers**:
+## Usage
 
-| Provider | Key | Why |
-|---|---|---|
-| Yahoo Finance | no | Default. Fast, adjusted closes |
-| Nasdaq public API | no | Fallback history; the only free source of bulk market caps |
-| Alpaca | yes | 150 symbols per request — by far the fastest sync |
-| Polygon.io | yes | One request returns the entire market for a session |
-| Tiingo | yes | Cleanest end-of-day data |
+Screens, from `components/Shell.jsx`:
 
-Providers are tried in order and the next takes over on failure. One that keeps failing is benched for the session so a dead source cannot stall a sync.
+| Screen | Role |
+| --- | --- |
+| Scanner | Rated setups from the local store |
+| Backtest | Walk-forward run, equity curve, breakdowns, calibration |
+| Edge | Condition mining on a saved run, with a holdout column |
+| Data | Sync, providers, API keys, daily stop |
 
-### Storage
-
-Bars are stored in a columnar binary format — one file per symbol, parallel typed arrays, no database and no native modules. About 38 KB per symbol for three years; 1,710 symbols is ~66 MB.
-
----
-
-## Command line
-
-The same engine runs headless:
+The CLI uses the same filters as the app (`core/filters.js`):
 
 ```bash
 node scripts/cli.js sync --limit 1500
-```
-
-```bash
 node scripts/cli.js scan --stars 3 --state TRIGGERED,IMMINENT
-```
-
-```bash
 node scripts/cli.js backtest --from 2023-09-01 --save myrun
-```
-
-```bash
 node scripts/cli.js edge --file myrun
-```
-
-```bash
 node scripts/cli.js calibrate --file myrun
 ```
 
-Point the CLI and the app at the same store with `MSCAN_DATA_DIR`.
+`--stars 3` keeps grades A and A+ (the internal values 3 and 4).
 
----
+### Where the data lives
+
+A packaged app stores data in the OS application-data folder (`MBOut` under the Electron user-data path; on Windows that is `%APPDATA%\MBOut`). A first launch under the name MBOut renames a leftover `MBreakOut` folder when one is present. Running from source uses `./data`, which is gitignored. Set `MSCAN_DATA_DIR` to point the CLI and the app at the same directory.
+
+### Providers
+
+Providers are tried in the order you configure. One that keeps failing is benched for a cooldown and then retried. It is not removed for the rest of the session.
+
+| Provider | Key | Role in the default chain |
+| --- | --- | --- |
+| Yahoo Finance | no | Default history. Adjusted closes. |
+| Nasdaq public API | no | Fallback history, and bulk market caps. Bars are not split-adjusted and are not spliced onto a Yahoo series. |
+| Alpaca | key and secret | Up to 150 symbols per request (`SYMS_PER_REQ` in `core/providers/alpaca.js`). |
+| Polygon.io | key | Grouped daily bars for a session. The free tier is paced. |
+| Tiingo | token | End-of-day history, one symbol per request. |
+
+Keys are typed in **Data → Providers** and written to `settings.json` under the data root. Do not commit that file.
+
+### Storage
+
+Bars are a binary columnar file per symbol. The project notes in `core/store.js` and the previous README measured about 38 KB per symbol for three years of daily bars. That size depends on how much history you sync.
 
 ## How the backtest avoids fooling itself
 
-This is the part that decides whether any of the above means anything.
+- Indicators at bar `i` use bars `0..i` only. A test truncates the series and checks the boundary.
+- A setup on bar `i` arms a buy-stop. The fill is on a later bar, at the worse of the pivot and that bar's open, plus slippage and commission. A large gap through the pivot is skipped.
+- Relative-strength ranks are snapshotted monthly and applied only to later days.
+- One trade per bar per symbol.
+- Trades still open when the data ends are left out of calibration.
+- The edge miner reports a Bonferroni bar and a holdout column.
 
-- **No lookahead.** Every indicator at bar `i` depends only on bars `0..i`; a unit test truncates the series and asserts nothing changes at the boundary. Swing pivots are only *confirmed* after their right-hand bars, so a pattern is never detected using bars that had not printed yet.
-- **Realistic execution.** A setup found on bar `i` arms a buy-stop at its pivot. The fill happens on the first later bar that trades through it, at the worse of the pivot and that bar's open, plus slippage and commission. A large gap through the pivot is skipped rather than chased.
-- **Point-in-time ranking.** Relative-strength ranks are snapshotted monthly and only applied to later days.
-- **One trade per bar per symbol.** Otherwise one stock in one base fires four correlated "trades" and inflates the sample.
-- **Censored trades excluded from calibration.** Positions still open when the data ends have a truncated outcome, so they cannot flatter a star band.
-- **Multiple-testing adjustment.** The edge miner reports a Bonferroni-adjusted significance bar alongside the raw one, plus a holdout column, because testing 300 conditions will always produce impressive-looking noise.
+**Survivorship.** The universe is built from current listings, so delisted companies are absent. `core/backtest/engine.js` states that this flatters long-side absolute returns. Comparisons between setups, scores, and regimes are what calibration uses, and those are less affected than the absolute equity curve. Treat the curve as a research output.
 
-**Known limitation, stated up front:** the universe is built from *current* listings, so the study carries survivorship bias. Delisted companies are absent, which flatters absolute returns. Relative comparisons — between setups, score bands and regimes — are far less affected, and those are what the calibration actually uses.
-
----
-
-## What the data said
-
-From an 11,350-trade walk-forward run across 1,710 symbols (2023-09 → 2026-08), flat 1R risk per trade:
-
-- Overall expectancy **0.119R**, 37.8% win rate, profit factor 1.27, t = 8.4.
-- **Volatility is the dominant edge.** ADR ≥ 5% returned 0.45R against a 0.12R baseline — lower win rate, much bigger winners. The scorer's volatility curve was rewritten to match this after the miner found it.
-- **Setup type matters more than pattern polish.** High tight flag 0.268R and VCP 0.201R against flat base 0.070R and MA pullback 0.060R.
-- **Liquidity is a floor, not a virtue.** The less liquid half of the sample outperformed, so the liquidity score saturates around $8M/day rather than rewarding mega-caps.
-- **Flashy factor combinations mostly evaporate.** Pairs showing +1.2R in training came back at −0.34R on the holdout. This is exactly what the holdout column is for.
-
-Your own run will differ — that is the point of shipping the engine rather than the conclusions.
-
----
-
-## Architecture
-
-```
-core/                    engine — pure Node, no UI dependency
-  store.js               columnar binary OHLCV format
-  providers/             yahoo · nasdaq · alpaca · polygon · tiingo + fallback chain
-  universe.js            NASDAQ Trader symbol directory
-  sync.js                incremental history sync
-  indicators.js          all indicators, precomputed into typed arrays
-  patterns/              the eight detectors + shared geometry
-  regime.js              market regime from benchmark trend + breadth
-  scoring.js             composite score, star assignment
-  scanner.js             live scan orchestration
-  backtest/
-    engine.js            walk-forward simulator
-    rules.js             entry, stop management, exits
-    stats.js             metrics
-    edge.js              condition mining with holdout validation
-    model.js             evidence model behind the star rating
-    optimize.js          weight fitting (and its rejection)
-    calibrate.js         persists the calibration
-
-electron/
-  main.js                window, loopback static server, IPC
-  worker.js              the engine, on one long-lived worker thread
-  preload.cjs            narrow contextBridge surface
-
-pages/ components/ ui/   Next.js interface, statically exported
-scripts/
-  cli.js                 headless access to everything
-  make-icons.js          draws the app icon and encodes PNG/ICO, no dependencies
-```
-
-## Icon
-
-`public/favicon.svg` is the source of truth for the interface; `scripts/make-icons.js`
-redraws the same geometry with a small supersampling rasteriser and writes
-`build/icon.ico` (7 sizes, 16-256px) and `build/icon.png` (1024px) for
-electron-builder:
-
-```bash
-npm run icons
-```
-
-It has no dependencies — rasterising SVG would mean either a native module or a
-headless browser, and the artwork is simple enough to draw directly. A test
-asserts the two stay in sync, and `build/icon-sizes.png` is a magnified contact
-sheet for checking that the arrow still reads at 16px.
-
-The engine runs on a **single long-lived worker thread**: the dataset cache stays warm so repeat scans are instant, and a 35-second backtest never freezes the window.
-
----
-
-## Testing
+## Tests
 
 ```bash
 npm test
 ```
 
-Covers the binary store round-trip, indicator correctness against hand calculations, and the no-lookahead property.
+That runs `node --test "test/*.test.js"`: 13 files covering the store format, corporate-action adjustments, indicators, pattern state, execution, portfolio stats, the evidence model, ratings, the worker bridge, file locking, and sync bookkeeping. Fetches in the universe tests are stubbed. No API key and no live market-data call is required.
 
----
+`test/icon.test.js` reads `build/icon.ico` and `build/icon.png`, which are committed. If those files are missing it skips with "run `npm run icons` first".
+
+There is no ESLint (or other linter) configuration. CI runs the test script only. See [.github/workflows/ci.yml](.github/workflows/ci.yml).
+
+## Layout
+
+```
+core/                 engine (Node, no UI)
+  store.js            columnar OHLCV files
+  providers/          yahoo, nasdaq, alpaca, polygon, tiingo
+  universe.js         Nasdaq Trader symbol directory
+  sync.js             incremental history sync
+  indicators.js       indicators, precomputed into typed arrays
+  patterns/           eight detectors and shared geometry
+  regime.js           benchmark trend and breadth
+  scoring.js          composite score and grade assignment
+  ratings.js          A+ / A / B / C labels and risk budgets
+  scanner.js          live scan
+  backtest/           walk-forward engine, rules, stats, edge, model, calibration
+electron/             window, loopback server, worker thread, IPC bridge
+pages/ components/    Next.js UI, statically exported
+scripts/cli.js        headless commands
+test/                 node:test files
+```
+
+The scan runs on one long-lived worker thread so the dataset cache stays warm and a backtest does not freeze the window.
+
+## Icon
+
+`public/favicon.svg` is the source for the UI. `npm run icons` redraws it and writes `build/icon.ico` and `build/icon.png` for electron-builder. The script has no image-library dependency.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). The code of conduct is [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Vulnerability reports go through [SECURITY.md](SECURITY.md). History of the tree is in [CHANGELOG.md](CHANGELOG.md).
+
+## License
+
+[MIT](LICENSE). Copyright 2026 Daniel Racu.
 
 ## Disclaimer
 
-Educational tool. Nothing here is financial advice. Backtested results are not a forecast, past momentum does not predict future performance, and a five-star rating is a ranking produced by a model with measurable and openly-reported limitations.
+Educational tool. Nothing in this repository is financial advice, a solicitation, or a promise of return. Backtested expectancy is not a forecast. Past momentum does not determine future performance. A grade is a rank from a model with the limitations recorded in `core/ratings.js` and `core/backtest/engine.js`, including survivorship bias and bands that sit close to break-even before costs. You can lose money trading any setup this program surfaces.

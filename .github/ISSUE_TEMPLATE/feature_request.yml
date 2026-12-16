@@ -1,0 +1,26 @@
+name: Feature request
+description: A change to MBOut that the current scanner, backtest, or desktop app does not do
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What you cannot do with the app today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: The behavior you want, and how you would tell that it works.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: Optional notes, constraints, or related screens (Scanner, Backtest, Edge, Data).
+    validations:
+      required: false
