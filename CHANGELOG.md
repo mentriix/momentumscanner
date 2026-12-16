@@ -11,7 +11,7 @@ This repository has no Git tags and no GitHub Releases. `package.json` has decla
 Maintenance only. Scanner, backtest, and grading behavior are unchanged.
 
 - Add an MIT license, copyright 2026 Daniel Racu, and `"license": "MIT"` in `package.json`.
-- Add GitHub Actions CI that runs `npm ci` and `npm test` on push to `main` and on pull requests. No linter is configured, so CI does not run one.
+- Add GitHub Actions CI that runs `npm ci` and `npm test` on every push and on pull requests. No linter is configured, so CI does not run one.
 - Rewrite the README for version 2.0.0, including the A+ / A / B / C grades, and add contributing, conduct, and security docs plus issue and pull request templates.
 - Remove `three-brain-out/`. It held an unused review note and diff from 2026-08-27 and was not imported by the app.
 - Set the package author, repository, and bugs URL. Do not set `homepage`: the repository's GitHub website field points at a URL that returns 404, and there is no replacement site.
