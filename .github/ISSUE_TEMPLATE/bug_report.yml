@@ -1,0 +1,39 @@
+name: Bug report
+description: A defect in the scanner, backtest, data sync, or desktop app
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Describe what the software did. MBOut is not financial advice, and a disappointing trade is not a bug.
+        Remove API keys, account numbers, and local file paths that identify you before you paste logs.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you saw.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Commit or version (package.json declares 2.0.0), operating system, and Node.js version (`node -v`).
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Commands, screen, and settings that matter. Say whether a local data store was already synced.
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant output only, with secrets removed.
+      render: text
+    validations:
+      required: false
